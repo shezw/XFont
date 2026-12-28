@@ -1,1 +1,3 @@
 /build/
+/aster_cache/
+__pycache__/

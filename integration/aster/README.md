@@ -6,7 +6,7 @@ CMake 在构建目录生成 layout.c、raster.c 的适配副本，保留上游�
 
 ## 构建
 
-在 XFont 目录执行。提前准备好 Aster 依赖和 XJS 的同版本 libxjs.a。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。
+在 XFont 目录执行。提前准备好 Aster 依赖、XJS 的同版本 libxjs.a、Python 3、`hb-subset` 和 `hb-shape`。安装 FFmpeg 后还会导出 PNG。变量 `ASTER`、`XJS`、`ROMAN`、`SAMPLES` 分别指向四个项目的根目录，使用绝对路径。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。
 
 ```sh
 cmake -S "$ASTER" -B build/web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
@@ -19,16 +19,32 @@ cmake -S "$ASTER" -B build/web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PROJECT_Aster_INCLUDE="$PWD/integration/aster/XFont.cmake" -DXFONT_AUDIT=ON
 cmake --build build/web --target aster_view_demo aster_text_fixtures -j 8
 python3 integration/aster/drivers.py "$ASTER" build/web
+python3 integration/aster/test_assets.py
 python3 integration/aster/samples.py --apps "$SAMPLES/apps" \
   --control build/web/xf-drivers/control --xfont build/web/xf-drivers/xfont \
-  --fonts build/web/runtime/text-fixtures/app --out build/samples
+  --fonts build/web/runtime/text-fixtures/app --out build/release --compact
 ```
 
 产品构建关闭 `XFONT_AUDIT`。它只为测试记录塑形次数、缺字码位和位图加载。测试驱动使用实际引擎与页面，双方在每个宿主循环推进相同的 50 ms，防止转场或动效造成随机像素差异。对照程序优先链接 Aster 原始 layout.c 和 raster.c。每次从初始页面重放一次点击，到第 12 帧读取最终画面，要求切页后发生新的塑形。首屏只取第 1 帧。时间固定的驱动不用于性能计时。
 
+## 应用字体打包
+
+`--compact` 将可运行的应用副本保存在输出目录的 `apps/` 下。重复执行时选新的输出目录。去掉该选项可对照两边均用全量字体的结果。也可只生成一个应用，无需编译对照程序。
+
+```sh
+python3 integration/aster/assets.py "$SAMPLES/apps/coffee-machine/dist/react" \
+  build/coffee --fonts build/web/runtime/text-fixtures/app --compact --symbols '−'
+build/web/runtime/aster_view_demo --app "$PWD/build/coffee" --backend roman \
+  --viewport 1280x720 --budget-mib unlimited --headless --frames 1 --dump build/coffee.argb
+```
+
+[打包器](assets.py) 收集源码、文本资源、常见转义和 HTML 实体中的码位，保留基本 ASCII、OpenType 布局特性及字体名称记录。仅裁剪应用根目录中的 NotoSans-Regular.ttf 和 NotoSansCJKsc-Regular.otf。Instrument Serif、阿拉伯文字体和其他资源原样保留。对静态扫描无法覆盖的订单、曲目等已知内容，用 `--extra strings.txt` 追加 UTF-8 文本，可重复指定。对自由输入、在线内容等开放字集，保留完整字体或提供相应的回退字体。脚本不会自动发现任意缺字。
+
+原配字体缺咖啡机的 U+2212 和特效页的 U+2190、U+2192。两边都从 Noto Sans CJK SC 补齐这些符号，分别增加 3,584 B 和 3,704 B。Aster 注册资源字体后会停用内置拉丁字体，因此特效页还配了 40,800 B 的拉丁子集。脚本同时保留字体许可，原 H5、样式与脚本未改动。
+
 ## 实测范围
 
-[28 组逐页结果](results.csv)对应 Aster fe9dab9、Roman cd5c7b0、XJS d70c3d2、sampleApps 613af97 附近的本地开发树。对照与实验在同一份工作树构建。两侧均使用相同的应用和字体资源。合计 2,706 次塑形、6,689 次字形栅格化，无编号 0 的缺字。28 对输出的全部 ARGB 字节相同。
+[28 组逐页结果](results.csv)对应 Aster fe9dab9、Roman cd5c7b0、XJS d70c3d2、sampleApps 613af97 附近的本地开发树。对照与实验从同一份工作树构建。原版 Aster 使用完整字体，XFont 使用裁剪后的字体。合计 2,706 次塑形、6,689 次字形栅格化，无编号 0 的缺字。28 对输出的全部 ARGB 字节相同。另在双后端构建中关闭跟踪，使用原始时钟和 Roman，8 个版本的首屏也均与对应原版一致。
 
 | 应用 | 覆盖 |
 |---|---|
@@ -37,8 +53,17 @@ python3 integration/aster/samples.py --apps "$SAMPLES/apps" \
 | music-player | React 与 Vue 的播放、曲库、收藏，以及 React HD 首页 |
 | effects-showcase | 特效首页和左右箭头 |
 
-示例源包有两个覆盖缺口。咖啡机的 U+2212 以及特效页的 U+2190、U+2192 在原配字体中缺失。测试用 hb-subset 从 Noto Sans CJK SC 按码位生成 1,912 B 和 2,032 B 的补充字体。Aster 注册资源字体后会停用内置拉丁字体，因此特效页还配了 24,448 B 的拉丁子集。脚本只在临时副本中新增字体和许可，原 H5、样式与脚本未改动。无页面文字的 ai-pet 未计入。
+无页面文字的 ai-pet 未计入。下表只统计应用内的字体文件，完整与裁剪两列均含补字。完整数据见 [字体资源](sizes.csv) 和 [逐页堆峰值](heap.csv)。堆峰值取自 Aster 的 `heap_peak`，包含整个实例，受资源路径长度等因素影响，不含外部分配的画布。
+
+| 应用 | 完整字体 | 裁剪字体 | 资源降幅 | 首屏堆峰值减少 |
+|---|---:|---:|---:|---:|
+| 中文点餐 React | 17,184,960 B | 555,584 B | 96.8% | 999 KiB |
+| 中文点餐 Vue | 17,184,960 B | 551,084 B | 96.8% | 1,000 KiB |
+| 咖啡机 React | 714,396 B | 189,584 B | 73.5% | 93 KiB |
+| 咖啡机 Vue | 714,396 B | 186,512 B | 73.9% | 95 KiB |
+
+播放器和特效页没有可继续裁剪的目标字体。尺寸差异来自字体资源，未测出动态引擎代码体积或整页速度收益。
 
 240 × 280 使用 8 MiB 实例预算，720p 与 1080p 使用桌面 unlimited。原始 720p XJS 应用试跑时中文点餐在 16 MiB 返回内存不足，咖啡机在同预算进程异常退出。当前验证覆盖上述字形和画面，未验证这些大屏页面在 16 MiB 或实板上的运行。
 
-另在 Cairo 与 Roman 同编译的配置中验证 Cairo 文字覆盖、链接、故障恢复、样式段、布局缓存、行内边缘、目录与包加载、光标、重绘和文本装饰。仅开启 Roman 时，Aster 原有故障恢复用例只尝试 Cairo 和 ThorVG。
+另在 Cairo 与 Roman 同编译的配置中验证 Cairo 文字覆盖、链接、故障恢复、样式段、布局缓存、行内边缘、目录与包加载、光标、重绘和文本装饰。仅开启 Roman 时，Aster 原有故障恢复用例只尝试 Cairo 和 ThorVG。字幕接口测试 `aster_text_track_lifecycle`、`aster_text_track_window` 在实验和原版对照中均失败，未计入上述字形结果。

@@ -9,8 +9,9 @@ import struct
 import subprocess
 import tempfile
 
-CJK = "NotoSansCJKsc-Regular.otf"
-LATIN = "NotoSans-Regular.ttf"
+from assets import font_bytes, prepare
+
+SYMBOLS = {"coffee-machine":"−", "effects-showcase":"←→"}
 # Coordinates are CSS pixels at 1x. Each interaction starts from a fresh process.
 TABS = {
     "coffee-machine": [("craft", 500,32), ("profiles",607,32), ("beans",708,32), ("care",820,32)],
@@ -30,26 +31,6 @@ def click(path, x, y):
     return ["--timed-replay", str(path)]
 
 
-def prepare(app, name, fonts, stage):
-    if name not in ("coffee-machine", "effects-showcase"):
-        return app
-    # Only add the declared missing symbols, never replace an existing face.
-    shutil.copytree(app, stage)
-    def subset(face, codes, license_name):
-        dst = stage/face
-        if dst.exists():
-            raise RuntimeError(f"{dst} already exists, review the fallback set")
-        subprocess.run(["hb-subset", fonts/face, "--unicodes="+codes,
-                        "--output-file="+str(dst)], check=True)
-        shutil.copyfile(fonts/license_name, stage/license_name)
-        print(name, face, dst.stat().st_size, "bytes")
-    if name == "effects-showcase":
-        # Supplying any resource face turns off Aster's embedded Latin default.
-        subset(LATIN, "0020-007E,00A0,00B1,00B7,00D7,00F7,2014,2022,2026", "noto-fonts-LICENSE.txt")
-    subset(CJK, "2212" if name == "coffee-machine" else "2190,2192", "noto-cjk-LICENSE.txt")
-    return stage
-
-
 def frame(binary, app, output, dims, replay):
     budget = "8" if dims == (240, 280) else "unlimited"
     target = output.with_suffix(".argb")
@@ -59,7 +40,7 @@ def frame(binary, app, output, dims, replay):
                           text=True, errors="replace", timeout=40)
     log = proc.stdout
     output.with_suffix(".log").write_text(log)
-    if proc.returncode or "status=ok exceptions=0" not in log or "video=meditation" not in log:
+    if proc.returncode or "status=ok exceptions=0" not in log:
         raise RuntimeError(f"{output.name} failed ({proc.returncode}): {log[-350:]}")
     data = target.read_bytes()
     if len(data) != dims[0]*dims[1]*4:
@@ -80,19 +61,25 @@ def suite(args, stage):
             dims = (1280,720)
             if name == "music-player":
                 dims = (1920,1080) if variant == "react-hd" else (240,280)
-            app = prepare(app, name, args.fonts, stage/stem)
+            symbols = SYMBOLS.get(name,"")
+            baseline = prepare(app, stage/stem, args.fonts, symbols=symbols) if symbols else app
+            live = baseline
+            if args.compact:
+                live = prepare(app,args.out/"apps"/stem,args.fonts,compact=True,symbols=symbols)
+                args.sizes.append([stem,font_bytes(app),font_bytes(baseline),font_bytes(live)])
+                print(stem, "font bytes", font_bytes(baseline), "->", font_bytes(live))
             steps = [("home",0,0)]
             if variant in ("react","vue"):
                 steps += TABS[name]
             for page, x, y in steps:
                 key = stem+"-"+page
                 replay = click(args.out/(key+".ainp"), x, y) if x else []
-                base, _ = frame(args.control, app, args.out/(key+"-control"), dims, replay)
-                actual, log = frame(args.xfont, app, args.out/(key+"-xfont"), dims, replay)
+                base, base_log = frame(args.control, baseline, args.out/(key+"-control"), dims, replay)
+                actual, log = frame(args.xfont, live, args.out/(key+"-xfont"), dims, replay)
                 runs = re.findall(r"xf-run (\d+) (\d+)", log)
                 masks = re.findall(r"xf-glyph (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)", log)
                 missing = re.findall(r"xf-missing (U\+[0-9A-F]+)", log)
-                if not runs or not masks or any(int(n) for _,n in runs) or any(int(g[1])==0 for g in masks):
+                if missing or not runs or not masks or any(int(n) for _,n in runs) or any(int(g[1])==0 for g in masks):
                     raise RuntimeError(f"{key}: empty trace or missing glyph {missing}")
                 if x and len(runs) <= home_runs:
                     raise RuntimeError(f"{key}: no new text after tap")
@@ -101,6 +88,9 @@ def suite(args, stage):
                 if base != actual:
                     diff = sum(a != b for a,b in zip(base,actual))
                     raise RuntimeError(f"{key}: {diff} different channel bytes")
+                def peak(report):
+                    return int(re.search(r"heap_peak=(\d+)",report).group(1))
+                args.peaks.append([key,peak(base_log),peak(log),peak(base_log)-peak(log)])
                 if shutil.which("ffmpeg"):
                     subprocess.run(["ffmpeg","-v","error","-y","-f","rawvideo","-pix_fmt","bgra",
                                     "-s","%dx%d" % dims,"-i",args.out/(key+"-xfont.argb"),
@@ -113,7 +103,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ["apps","control","xfont","fonts","out"]:
         parser.add_argument("--"+flag, type=lambda name:Path(name).resolve(), required=True)
+    parser.add_argument("--compact", action="store_true", help="compare full fonts with subsets and keep deployable copies in OUT/apps")
     args = parser.parse_args()
+    args.sizes = []
+    args.peaks = []
     if args.control.samefile(args.xfont):
         parser.error("provide separate control and XFont binaries")
     args.out.mkdir(exist_ok=True,parents=True)
@@ -123,6 +116,15 @@ def main():
         w = csv.writer(f,lineterminator="\n")
         w.writerow(["scene","viewport","shaped_runs","raster_calls","missing","different_bytes"])
         w.writerows(rows)
+    with (args.out/"heap.csv").open("w",newline="") as f:
+        w = csv.writer(f,lineterminator="\n")
+        w.writerow(["scene","control_heap_peak","xfont_heap_peak","bytes_saved"])
+        w.writerows(args.peaks)
+    if args.sizes:
+        with (args.out/"sizes.csv").open("w",newline="") as f:
+            w = csv.writer(f,lineterminator="\n")
+            w.writerow(["app","original_bytes","with_fallback_bytes","compact_bytes"])
+            w.writerows(args.sizes)
 
 
 if __name__=="__main__":

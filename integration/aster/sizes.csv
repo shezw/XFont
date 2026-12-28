@@ -1,0 +1,9 @@
+app,original_bytes,with_fallback_bytes,compact_bytes
+coffee-machine-react,710812,714396,189584
+coffee-machine-vue,710812,714396,186512
+chinese-kiosk-react,17184960,17184960,555584
+chinese-kiosk-vue,17184960,17184960,551084
+music-player-react,0,0,0
+music-player-vue,0,0,0
+music-player-react-hd,141604,141604,141604
+effects-showcase,0,44504,44504

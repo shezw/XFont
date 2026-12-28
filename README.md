@@ -8,6 +8,10 @@ XFont 给 CX 和 C 程序提供水平文字的字形编号、UTF-8 字节簇、2
 | 数字仪表、时钟 | `XFont.cells` | 调用方提供字形数组，逐个使用独立的可打印 ASCII 字符 |
 | 输入框、动态曲名 | `XLiveFont.shape` | 使用 HarfBuzz 和 FreeType，复用一个塑形缓冲区 |
 
+## Aster
+
+[接入与复现](integration/aster/README.md) 覆盖中文点餐、咖啡机、播放器和特效示例。动态文字使用 Aster 已有的 HarfBuzz 和 FreeType。构建时可为文案已知的应用补字、裁剪字体。在 28 个首屏和切页场景中，裁剪版均无缺字，与补齐相同符号的完整字体对照逐像素一致。中文点餐 React 版的字体资源从 16.39 MiB 降至 543 KiB。
+
 ## CX
 
 在应用的 `cx.toml` 中声明路径依赖 `xfont = { path = "../../libs/XFont" }`。完整示例见 [读取字体包](examples/label.cx)、[实时塑形](examples/live.cx) 和 [Roman 多语言样张](examples/specimen.cx)。
@@ -76,5 +80,3 @@ macOS arm64，HarfBuzz 14.4.0，FreeType 2.14.3。19 条输入、97 个字形的
 ## 许可
 
 [BSD-3-Clause](LICENSE)。字体和外部依赖由使用者另行提供，保留各自许可。
-
-[在 Aster 中启用实时塑形及运行样例对照](integration/aster/README.md)
