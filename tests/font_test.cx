@@ -1,0 +1,49 @@
+import xfont;
+
+// One hand-built 1x1 glyph for "7", no host tools or fonts required.
+priv fn fixture(u8[] b) {
+    b[0]=88; b[1]=70; b[2]=80; b[3]=49; b[4]=68;
+    b[8]=8; b[10]=1; b[12]=1; b[17]=1; b[18]=192; b[19]=255; b[21]=2;
+    b[24]=56; b[28]=1; b[30]=1; b[32]=57; b[36]=64;
+    b[40]=2; b[42]=1; b[44]=1; b[46]=255; b[47]=255; b[48]=1; b[52]=67;
+    b[56]=55; b[61]=64; b[63]=224; b[64]=255; b[67]=143;
+}
+
+test "signed metrics, exact match, unaligned positions and borrowed masks" {
+    u8[68] b;
+    fixture(b);
+    XFont font;
+    XRun run;
+    XGlyph g;
+    assert(font.open(b), "pack");
+    assert(font.size()==8 && font.ascent()==256 && font.descent()==-64 && font.line_height()==512, "metrics");
+    assert(font.lookup("7",run) && run.count==1 && run.advance==64 && !run.rtl, "lookup");
+    assert(run.glyph(0,g) && !run.glyph(1,g), "bounds");
+    assert(g.id==2 && g.cluster==0 && g.advance==64 && g.offset_x== -32 && g.offset_y==0, "position");
+    assert(g.left== -1 && g.top==1 && g.mask.len==1 && g.mask[0]==143, "coverage");
+    assert(!font.lookup("77",run) && run.count==0 && !run.glyph(0,g), "miss invalidates run");
+    XGlyph[3] cells;
+    assert(font.cells("777",cells) && cells[2].cluster==2 && cells[2].mask.ptr==g.mask.ptr, "shared masks");
+    assert(!font.cells("78",cells) && !font.cells("7777",cells), "missing or short output");
+    assert(!font.cells("七",cells), "ASCII only");
+}
+
+test "reject corrupt records, truncation and failed reopen" {
+    u8[68] b;
+    fixture(b);
+    XFont font;
+    XRun run;
+    assert(font.open(b), "valid");
+    for (usize i=0; i<68; i++) {
+        assert(!font.open(b[0..i]), "truncated");
+    }
+    assert(!font.lookup("7",run) && font.size()==0, "failed reopen");
+    usize[14] bad = {0,4,10,12,24,28,30,32,36,44,52,57,59,61};
+    for (usize i=0; i<14; i++) {
+        let at = bad[i];
+        let prev = b[at];
+        b[at]=255;
+        assert(!font.open(b), "invalid data range or record");
+        b[at]=prev;
+    }
+}

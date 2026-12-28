@@ -1,0 +1,33 @@
+import xfont;
+extern "C" include "stdio.h";
+
+// Host example. On a device, pass the flash slice directly to open().
+priv u8[65536] storage;
+
+fn main(i32 argc, char** argv) -> i32 {
+    if argc < 3 {
+        _ = printf("usage: label FONT.xfp TEXT\n");
+        return 0;
+    }
+    FILE* fp = fopen(argv[1], "rb");
+    if fp == null { return 1; }
+    usize n = fread((&storage[0]) as <void*>, 1, 65536, fp);
+    _ = fclose(fp);
+    XFont font;
+    XRun run;
+    if n >= 65536 || !font.open(storage[0..n]) { return 2; }
+    if !font.lookup(str_from_cstr(argv[2]), run) { return 3; }
+    _ = printf("%zu px, %zu glyphs, advance %.3f px\n",
+               font.size(), run.count, (run.advance as <f64>)/64.0);
+    XGlyph glyph;
+    i32 pen = 0;
+    for (usize i = 0; i < run.count; i++) {
+        if !run.glyph(i,glyph) { return 4; }
+        let x = ((pen + glyph.offset_x + 32) >> 6) + glyph.left;
+        let y = -((glyph.offset_y + 32) >> 6) - glyph.top;
+        _ = printf("gid=%u byte=%u x=%d y=%d mask=%zux%zu\n",
+                   glyph.id, glyph.cluster, x, y, glyph.width, glyph.height);
+        pen += glyph.advance;
+    }
+    return pen == run.advance ? 0 : 5;
+}

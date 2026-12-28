@@ -1,0 +1,56 @@
+// Opt-in, owning CX binding for the host / full device build. Link xfont_hb.
+import xfont;
+
+extern "C" fn xf_live_open(const char* path, u32 px) -> void*?;
+extern "C" fn xf_live_close(void* handle);
+extern "C" fn xf_live_shape(void* handle, const u8* text, usize len, const u8* lang,
+                           usize lang_len, usize* count, i32* advance, bool* rtl) -> bool;
+extern "C" fn xf_live_read(void* handle, usize index, u32* id, u32* cluster, i32* advance,
+                          i32* dx, i32* dy, i32* left, i32* top, usize* w, usize* h) -> const u8*?;
+
+pub struct XLiveFont {
+    priv void*? handle;
+    ro usize count;
+    ro i32 advance;
+    ro bool rtl;
+
+    fn open(const char* path, u32 px) -> bool {
+        if self.handle != null { return false; }
+        self.handle = xf_live_open(path,px);
+        return self.handle != null;
+    }
+
+    fn close() {
+        if let ctx = self.handle { xf_live_close(ctx); }
+        self.handle = null;
+        self.count = 0;
+        self.advance = 0;
+        self.rtl = false;
+    }
+
+    // Reuses one HarfBuzz buffer. Missing glyphs fail the whole run.
+    fn shape(str text, str language = "und") -> bool {
+        self.count = 0;
+        self.advance = 0;
+        self.rtl = false;
+        if let ctx = self.handle {
+            return xf_live_shape(ctx,text.ptr,text.len,language.ptr,language.len,
+                                 &self.count,&self.advance,&self.rtl);
+        }
+        return false;
+    }
+
+    // Draw or copy the returned mask before the next call on this face.
+    fn glyph(usize index, XGlyph g) -> bool {
+        if index >= self.count { return false; }
+        if let ctx = self.handle {
+            let pixels = xf_live_read(ctx,index,&g.id,&g.cluster,&g.advance,&g.offset_x,
+                                      &g.offset_y,&g.left,&g.top,&g.width,&g.height);
+            if let mask = pixels {
+                g.mask = slice_from(mask,g.width*g.height);
+                return true;
+            }
+        }
+        return false;
+    }
+}

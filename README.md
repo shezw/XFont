@@ -1,0 +1,78 @@
+# XFont
+
+XFont 给 CX 和 C 程序提供水平文字的字形编号、UTF-8 字节簇、26.6 定点位置和 A8 遮罩。可以直接交给 [Roman](https://github.com/shezw/roman) 合成。每个输入段使用一种字体、字号、文字系统和方向。断行、段落双向排序、字体回退与换色由上层控制。
+
+| 场景 | 入口 | 运行时成本 |
+|---|---|---|
+| 固定文案 | `XFont.lookup` | 在只读包中二分查找整段 UTF-8，零堆分配 |
+| 数字仪表、时钟 | `XFont.cells` | 调用方提供字形数组，逐个使用独立的可打印 ASCII 字符 |
+| 输入框、动态曲名 | `XLiveFont.shape` | 使用 HarfBuzz 和 FreeType，复用一个塑形缓冲区 |
+
+## CX
+
+在应用的 `cx.toml` 中声明路径依赖 `xfont = { path = "../../libs/XFont" }`。完整示例见 [读取字体包](examples/label.cx)、[实时塑形](examples/live.cx) 和 [Roman 多语言样张](examples/specimen.cx)。
+
+```cx
+import xfont;
+
+fn inspect(const u8[] flash) {
+    XFont font;
+    XRun run;
+    XGlyph glyph;
+    assert(font.open(flash), "invalid pack");
+    assert(font.lookup("office", run), "missing label");
+    for (usize i = 0; i < run.count; i++) {
+        assert(run.glyph(i, glyph), "glyph");
+        // glyph.mask 借用 flash，行距是 glyph.width。
+    }
+}
+```
+
+`open` 校验表和全部区间。包在所有引用结束前须保持有效且内容不变。`lookup` 精确匹配原始字节，未命中返回 false 并清空 run。字形按视觉顺序排列，`cluster` 指向原文 UTF-8 字节位置。整段的 `advance` 可直接测宽。位图轴承 left、top 以像素计，offset_y 向上为正。空格可能只有前进量。
+
+```cx
+import xfont.live;
+
+fn inspect_live(const char* path, str title) {
+    XLiveFont font;
+    assert(font.open(path,24), "font");
+    defer font.close();
+    assert(font.shape(title, language: "ar"), "missing glyph or shaping error");
+    XGlyph glyph;
+    for (usize i = 0; i < font.count; i++) {
+        assert(font.glyph(i,glyph), "mask");
+        // 在下一次使用 font 前完成绘制，或显式复制遮罩。
+    }
+}
+```
+
+实时模式链接 `xfont_hb` 及其依赖。每个实例独占一个字体和当前段，成功打开后只关闭一次。C 调用方可通过 [xfont_hb.h](c/xfont_hb.h) 提供已有 FT_Face、显式方向、文字系统、语言和 OpenType 特性。字号在实例生命期内固定。
+
+## 构建
+
+默认 CMake 目标 `xfont` 仅生成无堆 CX 读取器及其 [C 接口](c/xfont.h)。开发树使用同级 cxc 和 cxc0，独立使用时通过 `XFONT_CXC` 和 `XFONT_RUNTIME` 指定宿主编译器及包含 cx_runtime.h 的目录。
+
+```sh
+cmake -S . -B build/core -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build build/core
+
+# 宿主工具需带 hb-ft 的 HarfBuzz、FreeType 及开发头文件。
+cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Release -DXFONT_TOOLS=ON
+cmake --build build/host
+build/host/xfont-pack NotoSans-Regular.ttf 24 examples/labels.txt build/ui.xfp en '0123456789:.'
+build/host/xfont-live NotoSans-Regular.ttf 'office'
+```
+
+打包器输入为 UTF-8，每行一段，保留空格，忽略空行、合并重复段。最后两个参数为可选语言和独立字符。单包对应一个 face 的默认实例和一个整数像素字号。仅支持可栅格化的灰度轮廓字形，遇缺字或超限会拒绝打包。固定包保存 HarfBuzz 结果和去重后的遮罩，设备无需链接这两个宿主依赖。长文、大字集或许多字号需实测总资源成本。
+
+## 验证
+
+`cxc test . --release` 可单独执行。完整验证运行 `./verify.sh /path/to/fonts`，目录内放置 NotoSans-Regular.ttf、NotoNaskhArabic-Regular.ttf、NotoSansDevanagari-Regular.ttf 和 NotoSansCJKsc-Regular.otf。脚本需要 Clang 和 LLVM 工具。设置 `ROMAN_ROOT` 或在相邻目录放置 roman 后会额外生成多语言样张。
+
+macOS arm64，HarfBuzz 14.4.0，FreeType 2.14.3。19 条输入、97 个字形的编号、簇、位置、轴承及 A8 覆盖逐项对照通过，涵盖拉丁连字、组合标记、阿拉伯文、天城文和中文。Release 与 ASan/UBSan 生成的资产逐字节一致。Cortex-M4 交叉编译 `-Oz` 的读取器与 C 接口 .text 为 1,720 B，另有 .ARM.exidx 272 B、.data 20 B，不含字库和最终链接开销。
+
+[基准](tests/parity.c)复用已加载的字体，比较每次实时塑形与预排版命中后遍历字形。预热后交替运行 7 轮，每轮 20,000 段取中位数。双方均不计光栅化和合成。这个比较只说明预计算的收益，不能推算应用帧率或动态文字提速。
+
+## 许可
+
+[BSD-3-Clause](LICENSE)。字体和外部依赖由使用者另行提供，保留各自许可。

@@ -1,0 +1,174 @@
+// XFont · XFP1. Borrow immutable, potentially unaligned flash. No native structs on disk.
+priv fn word(const u8[] b, usize p) -> usize {
+    return (b[p] as <usize>) | ((b[p+1] as <usize>) << 8);
+}
+
+priv fn signed_word(const u8[] b, usize p) -> i32 {
+    return word(b,p) as <i16> as <i32>;
+}
+
+priv fn wide(const u8[] b, usize p) -> usize {
+    return word(b,p) | (word(b,p+2) << 16);
+}
+
+priv fn compare(const u8[] b, usize at, usize n, str key) -> i32 {
+    let end = n < key.len ? n : key.len;
+    for (usize i = 0; i < end; i++) {
+        let d = (b[at+i] as <i32>) - (key[i] as <i32>);
+        if d != 0 { return d; }
+    }
+    if n < key.len { return -1; }
+    return n > key.len ? 1 : 0;
+}
+
+pub struct XGlyph {
+    u32 id;
+    u32 cluster;      // UTF-8 byte index, including in RTL runs
+    i32 advance;      // 26.6 pixels, horizontal
+    i32 offset_x;
+    i32 offset_y;     // positive up
+    i32 left;         // bitmap bearings and dimensions in whole pixels
+    i32 top;
+    usize width;
+    usize height;
+    const u8[] mask;  // A8, stride = width, borrows the pack
+}
+
+pub struct XRun {
+    priv const u8[] bytes;
+    priv usize glyphs;
+    priv usize first;
+    ro usize count;
+    ro i32 advance;
+    ro bool rtl;
+
+    fn find(const XFont* font, str text) -> bool {
+        self.count = 0;
+        self.advance = 0;
+        self.rtl = false;
+        let b = font->bytes;
+        if b.len == 0 || text.len == 0 || text.len > 65535 { return false; }
+        let n = word(b,10);
+        usize lo = 0;
+        usize hi = n;
+        while lo < hi {
+            let mid = (lo+hi) >> 1;
+            let r = mid*16+24;
+            let order = compare(b,wide(b,r),word(b,r+4),text);
+            if order < 0 { lo = mid+1; }
+            else if order > 0 { hi = mid; }
+            else {
+                let flags = word(b,r+6);
+                self.bytes = b;
+                self.glyphs = 24+n*16;
+                self.first = wide(b,r+8);
+                self.count = flags & 32767;
+                self.rtl = flags >= 32768;
+                self.advance = wide(b,r+12) as <i32>;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    const fn glyph(usize index, XGlyph output) -> bool {
+        if index >= self.count || index >= 32768 { return false; }
+        let b = self.bytes;
+        let p = self.first + index*10;
+        if p > b.len || b.len-p < 10 { return false; }
+        let g = self.glyphs + word(b,p)*16;
+        if g > b.len || b.len-g < 16 { return false; }
+        let w = word(b,g+2);
+        let h = word(b,g+4);
+        let start = wide(b,g+12);
+        if start > b.len || w*h > b.len-start { return false; }
+        output.id = word(b,g) as <u32>;
+        output.cluster = word(b,p+2) as <u32>;
+        output.advance = signed_word(b,p+4);
+        output.offset_x = signed_word(b,p+6);
+        output.offset_y = signed_word(b,p+8);
+        output.left = signed_word(b,g+6);
+        output.top = signed_word(b,g+8);
+        output.width = w;
+        output.height = h;
+        output.mask = slice_from(b.ptr + start, w*h);
+        return true;
+    }
+}
+
+// Validate all offsets once. Tables and payload are contiguous and canonical,
+// so validation work is linear even for malformed input with repeated offsets.
+priv fn valid_pack(const u8[] b) -> bool {
+    if b.ptr == null || b.len < 24 || wide(b,0) != 0x31504658u || wide(b,4) != b.len ||
+       word(b,8) == 0 || word(b,14) != 0 || word(b,22) != 0 { return false; }
+    let n = word(b,10);
+    let m = word(b,12);
+    let base = n*16 + 24;
+    usize next = base + m*16;
+    if n == 0 || m == 0 || next > b.len { return false; }
+    usize previous = 0;
+    for (usize i = 0; i < n; i++) {
+        let r = i*16 + 24;
+        let len = word(b,r+4);
+        let count = word(b,r+6) & 32767;
+        if len == 0 || len > b.len-next || next != wide(b,r) || count == 0 { return false; }
+        if i > 0 {
+            let key = str_from_bytes((b.ptr + next) as <const char*>, len);
+            if compare(b,previous,word(b,r-12),key) >= 0 { return false; }
+        }
+        previous = next;
+        next += len;
+        if next != wide(b,r+8) || count*10 > b.len-next { return false; }
+        i32 width = 0;
+        for (usize j = 0; j < count; j++) {
+            if word(b,next) >= m || word(b,next+2) >= len { return false; }
+            width += signed_word(b,next+4);
+            next += 10;
+        }
+        if width != (wide(b,r+12) as <i32>) { return false; }
+    }
+    for (usize i = 0; i < m; i++) {
+        let g = base+i*16;
+        let size = word(b,g+2)*word(b,g+4);
+        if word(b,g) == 0 || word(b,g+10) != 0 || wide(b,g+12) != next ||
+           size > b.len-next { return false; }
+        next += size;
+    }
+    return next == b.len;
+}
+
+pub struct XFont {
+    ro const u8[] bytes;
+
+    fn open(const u8[] data) -> bool {
+        if !valid_pack(data) {
+            self.bytes = slice_from(data.ptr, 0);
+            return false;
+        }
+        self.bytes = data;
+        return true;
+    }
+
+    const fn size() -> usize { return self.bytes.len == 0 ? 0 : word(self.bytes,8); }
+    const fn ascent() -> i32 { return self.bytes.len == 0 ? 0 : signed_word(self.bytes,16); }
+    const fn descent() -> i32 { return self.bytes.len == 0 ? 0 : signed_word(self.bytes,18); }
+    const fn line_height() -> i32 { return self.bytes.len == 0 ? 0 : signed_word(self.bytes,20); }
+
+    // Exact match only. Never approximate a missing shaped run by concatenation.
+    const fn lookup(str text, XRun run) -> bool {
+        return run.find(&self,text);
+    }
+
+    // Explicit independent ASCII cells for clocks and counters. Ignore output on failure.
+    const fn cells(str text, XGlyph[] output) -> bool {
+        if text.len > output.len || text.len > 65535 { return false; }
+        XRun run;
+        for (usize i = 0; i < text.len; i++) {
+            if text[i] < 32 || text[i] > 126 { return false; }
+            let key = str_from_bytes((text.ptr+i) as <const char*>,1);
+            if !self.lookup(key,run) || run.count != 1 || !run.glyph(0,output[i]) { return false; }
+            output[i].cluster = i as <u32>;
+        }
+        return true;
+    }
+}

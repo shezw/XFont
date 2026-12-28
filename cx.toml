@@ -1,0 +1,21 @@
+[package]
+name = "xfont"
+version = "0.1.0"
+edition = "2026"
+
+[build]
+root = "src"
+entry = "examples/label.cx"
+out = "build/label"
+
+[[test]]
+name = "xfont"
+entry = "tests/font_test.cx"
+
+[[test]]
+name = "label"
+entry = "examples/label.cx"
+standalone = true
+
+[c]
+flags = ["-Wno-parentheses-equality"]

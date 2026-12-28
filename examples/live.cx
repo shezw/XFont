@@ -1,0 +1,23 @@
+import xfont.live;
+extern "C" include "stdio.h";
+
+fn main(i32 argc, char** argv) -> i32 {
+    if argc != 3 { return 1; }
+    XLiveFont font;
+    if !font.open(argv[1],24) { return 2; }
+    defer font.close();
+    if !font.shape(str_from_cstr(argv[2])) { return 3; }
+    _ = printf("24 px, %zu glyphs, advance %.3f px\n",
+               font.count, (font.advance as <f64>)/64.0);
+    XGlyph glyph;
+    i32 pen = 0;
+    for (usize i=0; i<font.count; i++) {
+        if !font.glyph(i,glyph) { return 4; }
+        let x = ((pen + glyph.offset_x + 32) >> 6) + glyph.left;
+        let y = -((glyph.offset_y + 32) >> 6) - glyph.top;
+        _ = printf("gid=%u byte=%u x=%d y=%d mask=%zux%zu\n",
+                   glyph.id, glyph.cluster, x, y, glyph.width, glyph.height);
+        pen += glyph.advance;
+    }
+    return pen == font.advance ? 0 : 5;
+}
