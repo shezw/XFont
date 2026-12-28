@@ -76,3 +76,5 @@ macOS arm64，HarfBuzz 14.4.0，FreeType 2.14.3。19 条输入、97 个字形的
 ## 许可
 
 [BSD-3-Clause](LICENSE)。字体和外部依赖由使用者另行提供，保留各自许可。
+
+[在 Aster 中启用实时塑形及运行样例对照](integration/aster/README.md)

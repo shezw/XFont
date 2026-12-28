@@ -1,5 +1,6 @@
 #include "xfont_hb.h"
 #include <limits.h>
+#include FT_OUTLINE_H
 
 #define XF_LOAD (FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)
 
@@ -43,10 +44,50 @@ bool xf_hb_shape(XF_HB *ctx, const char *utf8, size_t bytes,
            hb_buffer_allocation_successful(b);
 }
 
+bool xf_hb_run32(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
+                 size_t total, size_t start, size_t length, hb_direction_t direction,
+                 hb_script_t script, hb_language_t language) {
+    if (!font || !buffer || !line || total > INT_MAX || !length || start > total ||
+        length > total-start || !HB_DIRECTION_IS_HORIZONTAL(direction)) return false;
+    hb_buffer_clear_contents(buffer);
+    hb_buffer_set_direction(buffer, direction);
+    hb_buffer_set_script(buffer, script);
+    hb_buffer_set_language(buffer, language);
+    hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
+    unsigned flags = start == 0 ? HB_BUFFER_FLAG_BOT : 0;
+    if (length == total-start) flags |= HB_BUFFER_FLAG_EOT;
+    hb_buffer_set_flags(buffer, (hb_buffer_flags_t)flags);
+    hb_buffer_add_utf32(buffer, line, (int)total, (unsigned)start, (int)length);
+    hb_shape(font,buffer,NULL,0);
+    return hb_buffer_allocation_successful(buffer) &&
+           hb_buffer_get_content_type(buffer)==HB_BUFFER_CONTENT_TYPE_GLYPHS;
+}
+
+FT_Error xf_ft_render(FT_Face face, uint32_t id, int32_t size26, bool bold) {
+    if (!face || size26 <= 0) return FT_Err_Invalid_Argument;
+    const bool edit = bold || size26 < 64;
+    FT_Error error = FT_Load_Glyph(face,id,XF_LOAD | (edit ? 0 : FT_LOAD_RENDER));
+    if (error || !edit) return error;
+    FT_GlyphSlot slot = face->glyph;
+    if (slot->format == FT_GLYPH_FORMAT_OUTLINE) {
+        if (size26 < 64) {
+            FT_Fixed scale = size26 * 1024;
+            FT_Matrix transform = {scale,0,0,scale};
+            FT_Outline_Transform(&slot->outline,&transform);
+        }
+        if (bold) {
+            FT_Pos strength = size26 < 512 ? 16 : size26 / 32;
+            error = FT_Outline_EmboldenXY(&slot->outline,strength,0);
+            if (error) return error;
+            FT_Outline_Translate(&slot->outline,-(strength/2),0);
+        }
+    }
+    return FT_Render_Glyph(slot,FT_RENDER_MODE_NORMAL);
+}
+
 bool xf_hb_raster(XF_HB *ctx, uint32_t id, XF_Glyph *out) {
-    if (!ctx || !ctx->face || !out || FT_Load_Glyph(ctx->face, id, XF_LOAD)) return false;
+    if (!ctx || !ctx->face || !out || xf_ft_render(ctx->face,id,ctx->face->size->metrics.y_ppem*64,false)) return false;
     FT_GlyphSlot g = ctx->face->glyph;
-    if (FT_Render_Glyph(g, FT_RENDER_MODE_NORMAL)) return false;
     FT_Bitmap b = g->bitmap;
     if (b.width && b.rows && (b.pixel_mode != FT_PIXEL_MODE_GRAY ||
         b.pitch < 0 || (unsigned)b.pitch != b.width || b.num_grays != 256)) return false;
