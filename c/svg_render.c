@@ -11,7 +11,7 @@
 #include <string.h>
 #include <zlib.h>
 
-enum { MAX_DOC=16*1024*1024, MAX_LAYERS=16, LAYER_BYTES=128*1024 };
+enum { MAX_LAYERS=16, LAYER_BYTES=128*1024 };
 typedef struct {
     RsvgHandle *svg;
     uint32_t rgb, glyph;
@@ -30,7 +30,7 @@ static int expand(const uint8_t *data, unsigned *n, uint8_t **out) {
     if (*n<18) return XF_SVG_SKIP;
     const uint8_t *p=data+*n-4;
     uint32_t len=p[0]+(p[1]<<8)+(p[2]<<16)+((uint32_t)p[3]<<24);
-    if (len<2 || len>MAX_DOC) return XF_SVG_SKIP;
+    if (len<2 || len>XF_SVG_MAX_DOC) return XF_SVG_SKIP;
     *out=malloc(len);
     if (!*out) return XF_SVG_NOMEM;
     z_stream stream={0};
@@ -166,7 +166,7 @@ int xf_svg_render(XF_SvgDoc *doc, uint32_t id, int32_t size26, uint32_t rgb,
 
 int xf_svg_open(const uint8_t *data, unsigned len, unsigned em, XF_SvgDoc **out) {
     *out=NULL;
-    if (!data || len<2 || len>MAX_DOC || !em) return XF_SVG_SKIP;
+    if (!data || len<2 || len>XF_SVG_MAX_DOC || !em) return XF_SVG_SKIP;
     uint8_t *unpacked=NULL;
     if (data[0]==0x1f && data[1]==0x8b) {
         int result=expand(data,&len,&unpacked);

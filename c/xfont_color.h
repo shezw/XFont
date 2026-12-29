@@ -9,6 +9,16 @@
 static inline bool xf_fixed_color(FT_Face f) {
     return f && FT_HAS_COLOR(f) && !FT_IS_SCALABLE(f) && f->num_fixed_sizes>0;
 }
+#ifdef XF_OTSVG
+bool xf_ft_has_svg(FT_Face);
+#elif defined(FT_HAS_SVG)
+static inline bool xf_ft_has_svg(FT_Face f) { return FT_HAS_SVG(f); }
+#else
+static inline bool xf_ft_has_svg(FT_Face f) { (void)f; return false; }
+#endif
+static inline bool xf_ft_uses_foreground(FT_Face f) {
+    return (FT_HAS_COLOR(f) && !xf_fixed_color(f)) || xf_ft_has_svg(f);
+}
 typedef struct { int em, ascent, descent, height; } XF_DesignMetrics;
 XF_DesignMetrics xf_ft_line_units(FT_Face);
 FT_Error xf_ft_size(FT_Face, int32_t size26);

@@ -41,11 +41,17 @@ def make_color(directory, box):
         f["SVG "].docList=[
             SVGDocument(svg,2,3,True),
             SVGDocument(rect(4,50),4,4),
-            SVGDocument(rect(42,50),5,5),  # missing glyph5
+            SVGDocument(svg,5,5,True),  # disjoint range, same bytes, no glyph5
             SVGDocument(rect(6,40000),6,6),
             SVGDocument(rect(7,50)+" "*(16*1024*1024),7,7,True),
         ]
         f.save(directory/"svg.ttf")
+        # Keep the SFNT checksums valid while testing a bad list offset.
+        data=bytearray(f["SVG "].compile(f))
+        struct.pack_into(">I",data,16,0xffffffff)
+        f["SVG "]=DefaultTable("SVG ")
+        f["SVG "].data=bytes(data)
+        f.save(directory/"svg-bad.ttf")
     with TTFont(directory/"base.ttf", recalcTimestamp=False) as f:
         f["glyf"]["woman"]=box(0,0,300,600)
         f["glyf"]["laptop"]=box(300,0,300,600)

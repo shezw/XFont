@@ -4,10 +4,5 @@
 #error Include the Aster HarfBuzz config before the XFont paint overrides
 #endif
 #undef HB_NO_COLOR
-#ifdef XF_COLRV1
 #undef HB_NO_DRAW
 #undef HB_NO_PAINT
-#endif
-#ifdef XF_OTSVG
-#undef HB_NO_SVG
-#endif

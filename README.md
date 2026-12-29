@@ -114,9 +114,11 @@ run.trim();
 
 把 `XFONT_TEST_COLRV1` 设为 [Noto COLRv1](https://github.com/googlefonts/noto-emoji/tree/v2.047/fonts) 文件路径后运行 `./verify.sh "$FONTS" --browser`。测试检查横向和纵向渐变、负边距、前景色、调色板切换及超限后的恢复。另在 32 px 遍历 Noto 2.047 的 3,845 个和 2.055 的 4,012 个彩色绘图记录，均生成可见的预乘像素。这个遍历只检查输出非空和通道范围。
 
-桌面端可独立加 `-DXFONT_OTSVG=ON`，依赖启用 SVG 表的 FreeType 2.12+、HarfBuzz、pkg-config、[librsvg 2.48+](https://gnome.pages.gitlab.gnome.org/librsvg/Rsvg-2.0/method.Handle.render_layer.html)、Cairo、[Expat](https://libexpat.github.io/doc/api/latest/) 和 zlib。发布时随应用提供 `xfont_svg` 动态库。按 [OpenType SVG](https://learn.microsoft.com/en-us/typography/opentype/spec/svg) 的 `glyphN` 选择静态图层，保留基线、变换、透明度、`viewBox` 和 `currentColor`。不提供脚本、动画或 CPAL 样式变量映射。
+桌面端可独立加 `-DXFONT_OTSVG=ON`，依赖 FreeType、HarfBuzz、pkg-config、[librsvg 2.48+](https://gnome.pages.gitlab.gnome.org/librsvg/Rsvg-2.0/method.Handle.render_layer.html)、Cairo、[Expat](https://libexpat.github.io/doc/api/latest/) 和 zlib。发布时随应用提供 `xfont_svg` 动态库。按 [OpenType SVG](https://learn.microsoft.com/en-us/typography/opentype/spec/svg) 的 `glyphN` 选择静态图层，保留基线、变换、透明度、`viewBox` 和 `currentColor`。不提供脚本、动画或 CPAL 样式变量映射。
 
 每个塑形实例最多保留一份已解析的 SVG 文档。单份文档的输入和解压后大小各限 16 MiB，未启用、缺少目标图层、格式不支持或文档超限时使用原轮廓。以基线原点为中心的绘制区域单边最多 4,096 像素，总计不超过 4,194,304 像素，超限返回绘制错误。此限制不包含第三方解析器的内存。将 `XFONT_TEST_OTSVG` 设为 [Google Fonts 测试字体](https://github.com/googlefonts/color-fonts/tree/main/fonts) 中 `noto-picosvgz.ttf` 的路径，运行 `./verify.sh "$FONTS" --browser` 可覆盖共享文档、gzip、前景色、缺层回退、容量和全字库可见性检查。
+
+[按需读取器](c/otsvg.c) 使用 [FreeType 的 SFNT 接口](https://freetype.org/freetype2/docs/reference/ft2-truetype_tables.html#ft_load_sfnt_table) 读取文档目录及当前字形所需的文档。不同区间指向相同字节时共享解析结果。外部 FreeType 的配置可能在打开字体时另外保留整表，Aster 内置版在开启此选项时关闭预加载。
 
 多个字形共用大文档时，若字形组与 `defs` 位于顶层且引用可解析，[索引](c/svg_index.c) 只取当前组及其依赖。带样式表、嵌套视口等复杂文档仍交给 librsvg 整体解析。索引模式按最近使用顺序保留至多 16 个图层，按提取后的 XML 合计 128 KiB，单层超出时只保留该层。第三方对象的实际内存会大于 XML 字节数。
 

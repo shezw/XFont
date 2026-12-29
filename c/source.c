@@ -1,13 +1,8 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "xfont_source.h"
+#include "sfnt_bytes.h"
 
-static uint16_t read16(const uint8_t *p) {
-    return (uint16_t)((unsigned)p[0]<<8 | p[1]);
-}
-static uint32_t read32(const uint8_t *p) {
-    return ((uint32_t)read16(p)<<16) | read16(p+2);
-}
 static int sfnt(uint32_t value) {
     return value==0x00010000 || value==0x4f54544f || value==0x74727565 ||
            value==0x74797031; /* TrueType, OTTO, true, typ1 */

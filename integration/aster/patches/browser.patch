@@ -1183,7 +1183,7 @@
 +    uint32_t foreground=((uint32_t)ink.r<<16)|((uint32_t)ink.g<<8)|ink.b;
 +    size_t paint_bytes=0;
 +#ifdef ASTER_XFONT_COLOR
-+    if(af && af->face && FT_HAS_COLOR(af->face) && !xf_fixed_color(af->face))paint_bytes=sizeof foreground;
++    if(af && af->face && xf_ft_uses_foreground(af->face))paint_bytes=sizeof foreground;
 +#endif
 +    const FT_Fixed *design=NULL;
 +#ifdef ASTER_XFONT_RUNTIME

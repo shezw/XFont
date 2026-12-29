@@ -115,7 +115,8 @@ FT_Error xf_ft_paint_font(FT_Face f, hb_font_t *font, uint32_t id, int32_t size2
                           uint16_t palette, uint32_t foreground) {
     (void)font;
     if (!f || size26<=0) return FT_Err_Invalid_Argument;
-    if (!FT_HAS_COLOR(f) || (size26<64 && !xf_fixed_color(f)))
+    bool svg=xf_ft_has_svg(f);
+    if ((!FT_HAS_COLOR(f) && !svg) || (size26<64 && !xf_fixed_color(f)))
         return palette?FT_Err_Invalid_Argument:xf_ft_render(f,id,size26,bold);
     FT_Palette_Data data={0};
     FT_Error e=FT_Palette_Data_Get(f,&data);
@@ -133,8 +134,7 @@ FT_Error xf_ft_paint_font(FT_Face f, hb_font_t *font, uint32_t id, int32_t size2
     }
 #endif
     FT_Int32 flags=FT_LOAD_COLOR|FT_LOAD_RENDER|FT_LOAD_NO_HINTING;
-#ifdef FT_HAS_SVG
-    if (FT_HAS_SVG(f)) {
+    if (svg) {
 #ifdef XF_OTSVG
         e=xf_otsvg(f,font,id,size26,foreground);
         if (e!=FT_Err_Unimplemented_Feature) return e;
@@ -147,7 +147,6 @@ FT_Error xf_ft_paint_font(FT_Face f, hb_font_t *font, uint32_t id, int32_t size2
         return xf_ft_render(f,id,size26,bold);
 #endif
     }
-#endif
     e=FT_Load_Glyph(f,id,flags);
     if (e) return e;
     if (xf_fixed_color(f)) return resize_strike(f,size26);

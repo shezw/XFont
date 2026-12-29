@@ -7,7 +7,12 @@
 #include <math.h>
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#test); exit(1); } } while (0)
-typedef struct { unsigned char *bytes; size_t n, reads; bool fail; } Source;
+typedef struct {
+    unsigned char *bytes;
+    size_t n, reads;
+    bool fail;
+    size_t watch_start,watch_end,watched;
+} Source;
 
 static Source input(const char *dir, const char *name) {
     char path[4096];
@@ -27,6 +32,7 @@ static size_t read_chunk(void *ctx,uint64_t off,void *dst,size_t n) {
     ++s->reads;
     if (s->fail || off>s->n || n>s->n-off) return 0;
     size_t got=n<7?n:7;
+    if (off<s->watch_end && off+got>s->watch_start) s->watched+=got;
     memcpy(dst,s->bytes+off,got);
     return got;
 }
@@ -37,6 +43,73 @@ static int width(XF_GlyphRun *r, XF_FontSet *set, const char *text) {
     CHECK(!xf_run_metrics(r).missing && xf_run_metrics(r).count==1);
     return (int)xf_run_metrics(r).advance_x;
 }
+
+#ifdef XF_OTSVG
+#include "sfnt_bytes.h"
+static void svg_stream(const char *dir,XF_Limits limits) {
+    Source s=input(dir,"svg.ttf");
+    /* Watch the first document, independently of the face's own
+     * whole-table reads during initialization on some FreeType builds. */
+    for (unsigned off=12;off+16<=s.n;off+=16) {
+        if (memcmp(s.bytes+off,"SVG ",4)) continue;
+        size_t table=read32(s.bytes+off+8);
+        CHECK(table+10<=s.n);
+        size_t list=table+read32(s.bytes+table+2);
+        CHECK(list+38<=s.n);
+        s.watch_start=list+read32(s.bytes+list+6);
+        s.watch_end=s.watch_start+read32(s.bytes+list+10);
+        CHECK(s.watch_start==list+read32(s.bytes+list+30) && s.watch_end<=s.n);
+        break;
+    }
+    CHECK(s.watch_start && s.watch_end>s.watch_start);
+    for (unsigned fail=0;fail<=1;fail++) {
+        XF_Stream stream={s.n,&s,read_chunk};
+        XF_Face *face=NULL;
+        XF_FontSet *set=xf_fonts_create();
+        XF_GlyphRun *run=xf_run_create();
+        XF_FontSpec spec={.size_26_6=40*64};
+        XF_Style style={.direction=HB_DIRECTION_LTR};
+        XF_Bitmap b;
+        CHECK(set && run && xf_face_stream(&face,stream,limits)==XF_SOURCE_OK);
+        CHECK(xf_fonts_add_face(set,face,&spec)==XF_SOURCE_OK);
+        CHECK(xf_run_shape(run,set,"e❤💻👩",12,0,12,&style) && xf_run_metrics(run).count==4);
+        s.watched=0;
+        if (fail) {
+            s.fail=true;
+            CHECK(!xf_run_bitmap(run,0,0,0,&b) && !b.pixels);
+            s.fail=false;
+            CHECK(!xf_run_bitmap(run,0,0,0,&b) && !b.pixels);
+        } else {
+            CHECK(xf_run_bitmap(run,0,0,0,&b) && b.format==XF_BGRA);
+            size_t first=s.watched;
+            CHECK(first==s.watch_end-s.watch_start);
+            CHECK(xf_run_bitmap(run,1,0,0,&b) && b.format==XF_BGRA);
+            CHECK(xf_run_bitmap(run,2,0,0,&b) && b.format==XF_A8);
+            CHECK(s.watched==first);
+            CHECK(xf_run_bitmap(run,3,0,0,&b) && b.format==XF_BGRA);
+            CHECK(xf_run_bitmap(run,0,0,0,&b) && b.format==XF_BGRA);
+            CHECK(s.watched==2*first);
+        }
+        xf_run_destroy(run);
+        xf_fonts_destroy(set);
+        CHECK(xf_face_usage(face).peak<=limits.freetype_bytes && xf_face_close(face));
+    }
+    free(s.bytes);
+    s=input(dir,"svg-bad.ttf");
+    XF_Face *face=NULL;
+    XF_FontSet *set=xf_fonts_create();
+    XF_GlyphRun *run=xf_run_create();
+    XF_Bitmap b;
+    CHECK(xf_face_memory(&face,s.bytes,s.n,limits)==XF_SOURCE_OK);
+    CHECK(xf_fonts_add_face(set,face,&(XF_FontSpec){.size_26_6=40*64})==XF_SOURCE_OK);
+    CHECK(width(run,set,"e")>0 && xf_run_bitmap(run,0,0,0,&b) && b.format==XF_A8);
+    xf_run_destroy(run);
+    xf_fonts_destroy(set);
+    CHECK(xf_face_close(face));
+    free(s.bytes);
+    puts("SVG short reads, shared ranges, eviction, failed reads and invalid offset fallback OK");
+}
+#endif
 
 static void woff2_header(const char *dir,const char *name) {
     Source w=input(dir,name);
@@ -54,6 +127,9 @@ static void woff2_header(const char *dir,const char *name) {
 int main(int argc, char **argv) {
     CHECK(argc==3 || argc==4);
     XF_Limits limits={.input_bytes=2*1024*1024,.sfnt_bytes=2*1024*1024,.freetype_bytes=512*1024};
+#ifdef XF_OTSVG
+    svg_stream(argv[1],limits);
+#endif
     Source vf=input(argv[1],"variable.ttf");
     XF_Face *face=NULL;
     CHECK(xf_face_memory(&face,vf.bytes,vf.n,(XF_Limits){.input_bytes=vf.n-1})==XF_SOURCE_LIMIT && !face);

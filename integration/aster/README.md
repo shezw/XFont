@@ -41,6 +41,15 @@ export ASTER="$PWD/build/aster-browser"
 
 桌面宿主另可开启 `-DXFONT_OTSVG=ON`，保留 `XFONT_COLOR=ON`。动态库与依赖见 [SVG 绘制说明](../../README.md#彩色字形)。这条路径会在实例堆之外使用系统 librsvg、Cairo 和 GLib，需单独核对进程内存。运行 `browser.py` 时加 `--fixtures build/fixtures --otsvg`，验证 20、40 和 60 px 的 SVG 结果与 COLR v0、CBDT 整帧一致，并检查同页换色。可与 `--colrv1` 同时使用。两项均默认关闭。
 
+使用 [Google Fonts 测试字体](https://github.com/googlefonts/color-fonts/tree/main/fonts) 复测实际图片时，执行 `python3 integration/aster/svg.py build/web/xf-drivers/xfont /path/to/color-fonts/fonts build/svg-frames`。脚本在 788 × 124 的 Roman 页面显示 8 个 72 px 表情。每格检测彩色像素，比较 8 MiB 与 unlimited 两档的原始画面，并检查释放结果。
+
+macOS arm64 XJS 跟踪版使用内置 FreeType，两个档位的像素与 `540abf1` 版本的 unlimited 对照相同。以下是 8 MiB 档的一次离线运行，画布另占 390,848 B。系统库内存计入进程 RSS，只看实例堆会低估桌面 SVG 所需的内存。
+
+| 字体 | 实例堆峰值 | 进程峰值 RSS |
+|---|---:|---:|
+| noto-picosvgz.ttf | 4,183,551 B | 46,366,720 B |
+| noto-untouchedsvgz.ttf | 2,655,826 B | 40,566,784 B |
+
 ### 缓存预算
 
 短文本缓存最多保留 32 字节 UTF-8 输入，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界、可变字体和显式 OpenType 设置。每次最多查 4 个相邻槽，满时淘汰其中最久未使用的一条。
