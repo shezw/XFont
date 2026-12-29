@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # XFont | X F O N T | 2026-12-29
 # @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com
-"""Measure offline 720p H5 memory pressure. Use release.py for exact pixel parity."""
+"""Replay offline 720p H5 under pressure and optionally compare the same-budget host."""
 import argparse
 import csv
 import os
@@ -14,12 +14,36 @@ from cache_compare import rows
 from samples import frame
 
 
-def test(host, corpus, work, jpeg, audit):
+def render(host, app, target, replay, env):
+    pixels, log = frame(host, app, target, (1280, 720), replay, budget="16", env=env, offline=True)
+    stats = {k: int(v) for k, v in re.findall(r"\b([a-z_]+)=(\d+)", log)}
+    if stats["heap_peak"] > 16*1024*1024 or stats["closed_blocks"] != 1 or \
+            stats["closed_live"] != stats["instance_bytes"]:
+        raise RuntimeError(f"{target.name} exceeded the budget or retained memory")
+    return pixels, log, stats
+
+
+def glyphs(log, name):
+    runs = re.findall(r"xf-run (\d+) (\d+)", log)
+    # Evicting a mask can change how often we see it. Compare the set of
+    # (font, glyph, size, bold, width, height) records within each scene.
+    masks = set(re.findall(r"xf-glyph (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)", log))
+    if not runs or not masks or any(int(n) for _, n in runs) or any(m[1] == "0" for m in masks):
+        raise RuntimeError(f"{name} missing glyphs or missing audit output")
+    return masks
+
+
+def test(host, corpus, work, jpeg, audit, control=None):
     # The setting applies only to the spawned headless host. Aster can decode
     # a larger local JPEG on demand once the painted size is known.
     env = dict(os.environ, ASTER_IMAGE_INITIAL_MAX_DIM=str(jpeg))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["scene", "heap_peak", "external_target", "closed_live", "different_bytes"])
+    columns = ["scene", "heap_peak", "external_target", "closed_live", "different_bytes"]
+    if audit:
+        columns.append("distinct_masks")
+    if control:
+        columns += ["control_peak", "control_different_bytes"]
+    writer.writerow(columns)
     cases = [k for k, row in rows(corpus, "results.csv").items() if row["viewport"] == "1280x720"]
     if not cases:
         raise ValueError("No 720p scenes in the compact sample corpus")
@@ -27,23 +51,28 @@ def test(host, corpus, work, jpeg, audit):
         app, page = key.rsplit("-", 1)
         replay = [] if page == "home" else ["--timed-replay", (corpus/(key+".ainp")).resolve(strict=True)]
         expected = (corpus/(key+"-xfont.argb")).read_bytes()
-        actual, log = frame(host, corpus/"apps"/app, work/key, (1280, 720), replay,
-                            budget="16", env=env, offline=True)
-        stats = {k:int(v) for k,v in re.findall(r"\b([a-z_]+)=(\d+)", log)}
-        if stats["heap_peak"] > 16*1024*1024 or stats["closed_blocks"] != 1 or \
-                stats["closed_live"] != stats["instance_bytes"]:
-            raise RuntimeError(f"{key} exceeded the budget or retained memory")
+        actual, log, stats = render(host, corpus/"apps"/app, work/key, replay, env)
+        extra = []
         if audit:
-            runs = re.findall(r"xf-run (\d+) (\d+)", log)
-            ids = re.findall(r"xf-glyph \d+ (\d+)", log)
-            if not runs or not ids or any(int(missing) for _,missing in runs) or "0" in ids:
-                raise RuntimeError(f"{key} missing glyphs or missing audit output")
+            seen = glyphs(log, key)
+            reference = glyphs((corpus/(key+"-xfont.log")).read_text(), key+"-reference")
+            if seen != reference:
+                raise RuntimeError(f"{key} lost {len(reference-seen)} masks, added {len(seen-reference)}")
+            extra.append(len(seen))
+        if control:
+            base, native_log, original = render(control, corpus/"apps"/app, work/(key+"-control"), replay, env)
+            if "xf-run " in native_log or "xf-glyph " in native_log:
+                raise RuntimeError(f"{key} control emitted XFont traces")
+            if base != actual:
+                count = sum(a != b for a, b in zip(base, actual))
+                raise RuntimeError(f"{key} differs from same-budget control in {count} channel bytes")
+            extra += [original["heap_peak"], 0]
         if len(expected) != len(actual):
             raise ValueError(f"{key} reference frame length differs")
         # JPEG decode size and compositor fallbacks can both change pixels.
-        # Publish the actual difference, never mark this as a parity run.
-        delta = 0 if actual == expected else sum(a != b for a,b in zip(actual,expected))
-        writer.writerow([key, stats["heap_peak"], stats["external_target"], stats["closed_live"], delta])
+        # Keep this measurement separate from the same-budget comparison.
+        delta = 0 if actual == expected else sum(a != b for a, b in zip(actual, expected))
+        writer.writerow([key, stats["heap_peak"], stats["external_target"], stats["closed_live"], delta, *extra])
 
 
 if __name__ == "__main__":
@@ -51,9 +80,13 @@ if __name__ == "__main__":
     ap.add_argument("host", type=Path, help="deterministic driver from drivers.py")
     ap.add_argument("corpus", type=Path, help="output of samples.py --compact")
     ap.add_argument("--jpeg", type=int, default=25, help="initial local JPEG dimension in pixels")
-    ap.add_argument("--audit", action="store_true", help="require XFONT_AUDIT traces and zero missing glyphs")
+    ap.add_argument("--audit", action="store_true", help="compare XFONT_AUDIT glyph records against the corpus")
+    ap.add_argument("--control", type=Path, help="also require exact pixel equality at the same budget and JPEG size")
     args = ap.parse_args()
     if not 1 <= args.jpeg <= 8192:
         ap.error("--jpeg must be between 1 and 8192")
+    if args.control and args.host.samefile(args.control):
+        ap.error("pass distinct drivers")
     with tempfile.TemporaryDirectory(prefix="xf-budget-") as temp:
-        test(args.host.resolve(),args.corpus.resolve(),Path(temp),args.jpeg,args.audit)
+        test(args.host.resolve(), args.corpus.resolve(), Path(temp), args.jpeg, args.audit,
+             args.control.resolve() if args.control else None)

@@ -246,9 +246,15 @@ ctest --test-dir build/web -R '^aster_(canvas_text_|font_display_cairo_)' --outp
 ```sh
 cmake --build build/web --target aster_view_compositor_test aster_view_layer_compositor_test
 ctest --test-dir build/web -R '^aster_view_(layer_)?compositor_cairo$' --output-on-failure
-python3 integration/aster/budget.py build/web/xf-drivers/xfont build/release --audit
+python3 integration/aster/budget.py build/web/xf-drivers/xfont build/release --audit \
+  --control build/web/xf-drivers/control
 ```
 
-[复测脚本](budget.py) 使用 `samples.py --compact` 的输出和固定时钟驱动。仅对子进程指定 `--deny-network` 和 `ASTER_IMAGE_INITIAL_MAX_DIM=25`。Aster 先按小尺寸解码本地 JPEG，绘制时按需求加载更大图像。运行非跟踪构建时省略 `--audit`。跟踪构建另外检查每个场景都发生了塑形和字形绘制，且没有缺字。
+[复测脚本](budget.py) 使用 `samples.py --compact` 的输出和固定时钟驱动。仅对子进程指定 `--deny-network` 和 `ASTER_IMAGE_INITIAL_MAX_DIM=25`。Aster 先按小尺寸解码本地 JPEG，绘制时按需求加载更大图像。两组对照各自回答一个问题。
+
+- `--control` 比较同一份裁剪应用在相同预算和解码设置下的原生文字路径及 XFont 路径。两份 ARGB 帧须逐字节一致，双方关页后都只能保留宿主实例。
+- `different_bytes` 记录相对原画质参考的实际差异。`--audit` 另将字体编号、字形编号、字号、粗体状态、位图宽高逐场去重后与原画质记录比较。重复栅格化同一个字形不影响结果。使用同一份字体、同版本的跟踪构建和完整场景日志，非跟踪构建省略 `--audit`。
+
+macOS arm64 的 XJS 和 QuickJS 构建各有 21 / 21 帧通过同预算逐字节对照。新一轮 XJS 跟踪构建在 21 个场景中累计核对 6,002 条去重记录，新增、丢失和缺字均为 0。其中 16 帧相对原画质存在差异。
 
 XJS 与 QuickJS 各通过 21 个 1280 × 720 场景，关页后均只剩宿主实例。默认图片加载策略下，中文点餐仍可能超过 16 MiB。这个数字限制实例堆，另有 3,686,400 字节的外部画布。部分测试峰值离上限不足 1 KiB。照片解码尺寸和合成方式会改变像素，脚本逐场输出实际差异。需要核对原画质时请使用上面的 `release.py`。
