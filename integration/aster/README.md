@@ -174,9 +174,9 @@ build/web/runtime/aster_view_demo --app "$PWD/build/coffee" --backend roman \
 
 播放器和特效页没有可继续裁剪的目标字体。上表的堆差包含适配层和资源差异。
 
-240 × 280 使用 8 MiB 实例预算，720p 与 1080p 使用桌面 unlimited。原始 720p XJS 应用试跑时中文点餐在 16 MiB 返回内存不足，咖啡机在同预算进程异常退出。当前验证覆盖上述字形和画面，未验证这些大屏页面在 16 MiB 或实板上的运行。
+逐字节对照中 240 × 280 使用 8 MiB 实例预算，720p 与 1080p 使用桌面 unlimited。另见下文的 [16 MiB 离线复测](#16-mib-离线复测)。所有数据均为宿主机测试。
 
-另在 Cairo 与 Roman 同编译的配置中验证 Cairo 文字覆盖、链接、故障恢复、样式段、布局缓存、行内边缘、目录与包加载、光标、重绘和文本装饰。仅开启 Roman 时，Aster 原有故障恢复用例只尝试 Cairo 和 ThorVG。字幕接口测试 `aster_text_track_lifecycle`、`aster_text_track_window` 在实验和原版对照中均失败，未计入上述字形结果。
+另在 Cairo 与 Roman 同编译的配置中验证 Cairo 文字覆盖、链接、故障恢复、样式段、布局缓存、行内边缘、目录与包加载、光标、重绘和文本装饰。仅开启 Roman 时，Aster 原有故障恢复用例只尝试 Cairo 和 ThorVG。字幕 API 的索引权限由脚本引擎处理。复测时 QuickJS 的 3 项字幕测试通过，XJS 需另行支持宿主对象的自有属性描述符，才能在 `Reflect.set` 中识别只读字幕索引。该引擎修改独立于 XFont。
 
 ### 同字库的 Release 对照
 
@@ -225,3 +225,17 @@ ctest --test-dir build/web -R '^aster_(canvas_text_|font_display_cairo_)' --outp
 ```
 
 2026-12-29 在 macOS arm64 的独立 Release 构建中，XJS 和 QuickJS 分别通过 35 项字体、文字、Canvas 与网络字体测试。两套引擎各自复放 28 个场景，固定与参考相同的 Roman 对象后，全部帧逐字节一致，关页后只保留宿主实例。上文的二进制和堆数据取自回收修订前的构建。
+
+### 16 MiB 离线复测
+
+在内存紧张时，分配器会请求视图清理缓存。此前该操作可能在绘制中释放仍在使用的合成器状态，导致 QuickJS 咖啡机 Vue 的 4 个切页进程异常退出。[合成器修订](patches/compositor-pressure.patch) 保留绘制中的图层，允许回收闲置图片和文本缓存。当一帧只建好部分图层时，先交还这些图层的内存再回退到单目标绘制。原生图层测试在模态框打开后触发预算拒绝，核对当前帧的图层和下一帧的复用结果。
+
+```sh
+cmake --build build/web --target aster_view_compositor_test aster_view_layer_compositor_test
+ctest --test-dir build/web -R '^aster_view_(layer_)?compositor_cairo$' --output-on-failure
+python3 integration/aster/budget.py build/web/xf-drivers/xfont build/release --audit
+```
+
+[复测脚本](budget.py) 使用 `samples.py --compact` 的输出和固定时钟驱动。仅对子进程指定 `--deny-network` 和 `ASTER_IMAGE_INITIAL_MAX_DIM=25`。Aster 先按小尺寸解码本地 JPEG，绘制时按需求加载更大图像。运行非跟踪构建时省略 `--audit`。跟踪构建另外检查每个场景都发生了塑形和字形绘制，且没有缺字。
+
+XJS 与 QuickJS 各通过 21 个 1280 × 720 场景，关页后均只剩宿主实例。默认图片加载策略下，中文点餐仍可能超过 16 MiB。这个数字限制实例堆，另有 3,686,400 字节的外部画布。部分测试峰值离上限不足 1 KiB。照片解码尺寸和合成方式会改变像素，脚本逐场输出实际差异。需要核对原画质时请使用上面的 `release.py`。

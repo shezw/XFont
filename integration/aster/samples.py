@@ -31,12 +31,15 @@ def click(path, x, y):
     return ["--timed-replay", str(path)]
 
 
-def frame(binary, app, output, dims, replay):
-    budget = "8" if dims == (240, 280) else "unlimited"
+def frame(binary, app, output, dims, replay, *, budget=None, env=None, offline=False):
+    if budget is None:
+        budget = "8" if dims == (240, 280) else "unlimited"
     target = output.with_suffix(".argb")
     cmd = [binary, "--app", app, "--backend", "roman", "--headless", "--frames", "12" if replay else "1",
            "--budget-mib", budget, "--viewport", "%dx%d" % dims, "--dump", target, *replay]
-    proc = subprocess.run(cmd, cwd=output.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    if offline:
+        cmd.append("--deny-network")
+    proc = subprocess.run(cmd, cwd=output.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors="replace", timeout=40)
     log = proc.stdout
     output.with_suffix(".log").write_text(log)

@@ -1,0 +1,88 @@
+--- a/src/view/compositor.c
++++ b/src/view/compositor.c
+@@ -51,12 +51,16 @@
+     ViewCompositor *c=&v->compositor;
+     view_text_image_cache_clear(v);
+     if(v->text)text_layout_cache_trim(v->text);
++    /* A budget check can run inside a draw. The renderer still holds the
++     * current layer state, surfaces and temporarily substituted draw nodes. */
++    if(c->locked || (v->graphics && v->graphics->domain && v->graphics->domain->render_depth)){
++        dom_image_cache_trim(c->document,0);
++        return;
++    }
+     view_compositor_clear(c);
+-    if(!c->locked && !v->graphics->domain->render_depth)view_layers_trim(c);
+-    if(c->groups && !c->locked && !v->graphics->domain->render_depth)view_group_forget(c);
+-    if(c->aster_first && !c->locked && !v->graphics->domain->render_depth)view_aster_cache_clear(c);
+-    if(c->layer_comp && !c->locked && !v->graphics->domain->render_depth)view_layer_comp_trim(c);
+-    if(v->graphics && v->graphics->domain && !v->graphics->domain->render_depth)
++    view_layers_trim(c);
++    if(c->groups)view_group_forget(c);
++    if(v->graphics && v->graphics->domain)
+         aster_acc2d_trim_pools(v->graphics->domain);
+ }
+ void view_compositor_clear(ViewCompositor *c)
+--- a/src/view/layer_compositor.c
++++ b/src/view/layer_compositor.c
+@@ -2840,9 +2840,10 @@
+         ViewLayerSurface *s = alloc_or_reuse_surface(v, L->owner, L->surf_w, L->surf_h, L->origin_x, L->origin_y);
+         if (!s) {
+             if (L->opacity == 0u) continue;
+-            /* Over memory budget: gracefully degrade to single-target path. */
++            /* Let view_compositor_draw drop the partially built frame before
++             * the single-target fallback needs memory of its own. */
+             c->locked = prev_locked;
+-            return ASTER_OK;
++            return ASTER_NOMEM;
+         }
+         L->surface = s;
+         if (s->valid && s->content_hash == L->content_hash) {
+@@ -2877,7 +2878,7 @@
+             free_surface(c, s);
+             L->surface = NULL;
+             c->locked = prev_locked;
+-            return ASTER_OK;
++            return status == ASTER_NOMEM ? ASTER_NOMEM : ASTER_OK;
+         }
+         L->opaque = s->opaque;
+         ++tel.surface_renders;
+--- a/tests/view_layer_compositor_test.c
++++ b/tests/view_layer_compositor_test.c
+@@ -198,6 +198,14 @@
+     size_t full_bytes = (size_t)W * H * 4u;
+     CHECK(t1.live_bytes > full_bytes && t1.live_bytes < full_bytes + full_bytes / 2u);
+
++    /* Allocation pressure inside a draw must not dismantle its layer tree. */
++    ViewCompositor *c = &opt.view->compositor;
++    CHECK(!c->locked && c->layer_comp);
++    c->locked = true;
++    CHECK(aster_allocate(opt.owner, aster_memory_stats(opt.owner).limit_bytes) == NULL);
++    CHECK(c->locked && view_layer_comp_bytes(c) == t1.live_bytes);
++    c->locked = false;
++
+     /* Frame 2: Interact inside modal (toggle spicy pill). BaseLayer must HIT in 0ms! */
+     eval_js(opt.js, toggle_js);
+     harness_render(&opt, false);
+@@ -217,6 +225,8 @@
+     CHECK(t3.surface_hits == 1);
+     CHECK(t3.surface_renders == 0);
+
++    view_compositor_trim(opt.view);
++    CHECK(view_layer_comp_bytes(c) == 0);
+     harness_destroy(&opt);
+ }
+
+@@ -375,5 +385,13 @@
+     CHECK(pixels_close(ref_buf, opt.pixels, PIXELS, 0));
+     CHECK(aster_view_compositor_stats(opt.view).layer_bytes <= 64 * 1024);
+
++    harness_destroy(&opt);
++
++    /* The base fits alone. A rejected overlay must release that base before
++     * we ask for scratch space for the single-target fallback. */
++    harness_init(&opt, app, backend, (size_t)PIXELS * 4 + 1024, html);
++    harness_render(&opt, true);
++    CHECK(pixels_close(ref_buf, opt.pixels, PIXELS, 0));
++    CHECK(view_layer_comp_bytes(&opt.view->compositor) == 0);
+     harness_destroy(&opt);
+ }
