@@ -39,6 +39,8 @@ export ASTER="$PWD/build/aster-browser"
 
 加 `-DXFONT_COLRV1=ON` 时使用 Aster 自带的 HarfBuzz Raster 和原有分配器，保留 `XFONT_COLOR=ON`。在跟踪构建的 `browser.py` 命令加 `--fixtures build/fixtures --colrv1`，会检查渐变方向、平移边界和颜色缓存。默认不编入此绘制器。macOS arm64 Release 的同一组 XJS 宿主对象，仅更换绘制器和 HarfBuzz 后，`__TEXT` 增加 180,224 B，可执行文件从 9,000,824 B 变为 9,274,072 B。实际目标需重新链接测量。
 
+桌面宿主另可开启 `-DXFONT_OTSVG=ON`，保留 `XFONT_COLOR=ON`。动态库与依赖见 [SVG 绘制说明](../../README.md#彩色字形)。这条路径会在实例堆之外使用系统 librsvg、Cairo 和 GLib，需单独核对进程内存。运行 `browser.py` 时加 `--fixtures build/fixtures --otsvg`，验证 20、40 和 60 px 的 SVG 结果与 COLR v0、CBDT 整帧一致，并检查同页换色。可与 `--colrv1` 同时使用。两项均默认关闭。
+
 ### 缓存预算
 
 短文本缓存最多保留 32 字节 UTF-8 输入，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界、可变字体和显式 OpenType 设置。每次最多查 4 个相邻槽，满时淘汰其中最久未使用的一条。

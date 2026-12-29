@@ -5,7 +5,7 @@
 #include FT_BITMAP_H
 #include FT_COLOR_H
 #include FT_TRUETYPE_TABLES_H
-#ifdef XF_COLRV1
+#if defined(XF_COLRV1) || defined(XF_OTSVG)
 #include "paint.h"
 
 /* Keep the same borrowed-slot lifetime for every paint backend. Loading the
@@ -132,7 +132,23 @@ FT_Error xf_ft_paint_font(FT_Face f, hb_font_t *font, uint32_t id, int32_t size2
         if (e!=FT_Err_Unimplemented_Feature) return e;
     }
 #endif
-    e=FT_Load_Glyph(f,id,FT_LOAD_COLOR|FT_LOAD_RENDER|FT_LOAD_NO_HINTING);
+    FT_Int32 flags=FT_LOAD_COLOR|FT_LOAD_RENDER|FT_LOAD_NO_HINTING;
+#ifdef FT_HAS_SVG
+    if (FT_HAS_SVG(f)) {
+#ifdef XF_OTSVG
+        e=xf_otsvg(f,font,id,size26,foreground);
+        if (e!=FT_Err_Unimplemented_Feature) return e;
+#endif
+        /* No selected SVG layer. Never send the whole document to an
+         * unconfigured FreeType SVG hook, or inflate it a second time. */
+#ifdef FT_LOAD_NO_SVG
+        flags|=FT_LOAD_NO_SVG;
+#else
+        return xf_ft_render(f,id,size26,bold);
+#endif
+    }
+#endif
+    e=FT_Load_Glyph(f,id,flags);
     if (e) return e;
     if (xf_fixed_color(f)) return resize_strike(f,size26);
     if (bold && f->glyph->bitmap.pixel_mode!=FT_PIXEL_MODE_BGRA)

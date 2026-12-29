@@ -4,7 +4,8 @@
 import struct
 import zlib
 from fontTools.colorLib.builder import buildCOLR, buildCPAL
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib.tables.S_V_G_ import SVGDocument
 from fontTools.ttLib.tables.otTables import PaintFormat
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 
@@ -21,6 +22,30 @@ def png_tile():
 
 
 def make_color(directory, box):
+    with TTFont(directory/"base.ttf", recalcTimestamp=False) as f:
+        # Two glyphs in one compressed document. The outer group matters
+        # for both the baseline and the negative left bearing of the e.
+        f["SVG "]=newTable("SVG ")
+        svg='''<?xml version="1.0" encoding="UTF-8"?>
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <g transform="translate(-200,-100)">
+            <g id="glyph2"><rect y="-600" width="600" height="600" fill="currentColor"/></g>
+            <g id="glyph3" transform="translate(200,100)">
+              <rect y="-600" width="300" height="600" fill="red"/>
+              <rect x="300" y="-600" width="300" height="600" fill="blue" opacity="0.5"/>
+            </g>
+          </g></svg>'''
+        def rect(gid, width, height=60):
+            return (f'<svg xmlns="http://www.w3.org/2000/svg" id="glyph{gid}" viewBox="0 0 100 100">'
+                    f'<rect y="-40" width="{width}" height="{height}" fill="#118833"/></svg>')
+        f["SVG "].docList=[
+            SVGDocument(svg,2,3,True),
+            SVGDocument(rect(4,50),4,4),
+            SVGDocument(rect(42,50),5,5),  # missing glyph5
+            SVGDocument(rect(6,40000),6,6),
+            SVGDocument(rect(7,50)+" "*(16*1024*1024),7,7,True),
+        ]
+        f.save(directory/"svg.ttf")
     with TTFont(directory/"base.ttf", recalcTimestamp=False) as f:
         f["glyf"]["woman"]=box(0,0,300,600)
         f["glyf"]["laptop"]=box(300,0,300,600)

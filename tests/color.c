@@ -1,7 +1,7 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "xfont_browser.h"
-#ifdef XF_COLRV1
+#if defined(XF_COLRV1) || defined(XF_OTSVG)
 #include "xfont_color.h"
 #include <hb-ot.h>
 #endif
@@ -44,19 +44,37 @@ static void compare(const char *path, int px, bool layered, bool real) {
     xf_run_destroy(run);
     xf_fonts_destroy(set);
 }
+#if defined(XF_COLRV1) || defined(XF_OTSVG)
+static bool has_paint(hb_face_t *face, uint32_t id, bool svg) {
+#ifdef XF_OTSVG
+    if (svg) {
+        hb_blob_t *data=hb_ot_color_glyph_reference_svg(face,id);
+        bool found=hb_blob_get_length(data)>0;
+        hb_blob_destroy(data);
+        return found;
+    }
+#endif
 #ifdef XF_COLRV1
-static void all_paints(const char *path) {
+    return !svg && hb_ot_color_glyph_has_paint(face,id);
+#else
+    return false;
+#endif
+}
+
+static void all_paints(const char *path, bool svg) {
     FT_Library ft;
     FT_Face face;
     XF_HB shape;
     CHECK(!FT_Init_FreeType(&ft) && !FT_New_Face(ft,path,0,&face));
     CHECK(!xf_ft_size(face,32*64) && xf_hb_init(&shape,face));
-    FT_UInt bread=FT_Get_Char_Index(face,0x1f35e);
-    CHECK(bread && xf_ft_paint_font(face,shape.font,bread,8192*64,false,0,0)==FT_Err_Invalid_Pixel_Size);
-    CHECK(!xf_ft_paint(face,bread,32*64,false,0,0));
+    if (!svg) {
+        FT_UInt bread=FT_Get_Char_Index(face,0x1f35e);
+        CHECK(bread && xf_ft_paint_font(face,shape.font,bread,8192*64,false,0,0)==FT_Err_Invalid_Pixel_Size);
+        CHECK(!xf_ft_paint(face,bread,32*64,false,0,0));
+    }
     unsigned total=0,bad=0;
     for (uint32_t i=0;i<(uint32_t)face->num_glyphs;++i) {
-        if (!hb_ot_color_glyph_has_paint(hb_font_get_face(shape.font),i)) continue;
+        if (!has_paint(hb_font_get_face(shape.font),i,svg)) continue;
         total++;
         FT_Error error=xf_ft_paint_font(face,shape.font,i,32*64,false,0,0);
         FT_Bitmap *b=&face->glyph->bitmap;
@@ -72,13 +90,16 @@ static void all_paints(const char *path) {
         }
         if (!visible && ++bad<=8) fprintf(stderr,"glyph %u empty\n",i);
     }
-    printf("COLRv1 glyph sweep %u/%u visible\n",total-bad,total);
+    printf("%s glyph sweep %u/%u visible\n",svg?"SVG":"COLRv1",total-bad,total);
     CHECK(total && !bad);
     xf_hb_close(&shape);
     FT_Done_Face(face);
     FT_Done_FreeType(ft);
 }
 
+#endif
+
+#ifdef XF_COLRV1
 static void noto_paint(const char *path) {
     const char text[]="🍞🚙🥐🧅🥦";
     for (int px=16;px<=64;px*=2) {
@@ -146,15 +167,64 @@ static void paint_graph(const char *dir, int px) {
 }
 #endif
 
+static void svg_glyphs(const char *dir) {
+    char path[4096];
+    int n=snprintf(path,sizeof path,"%s/svg.ttf",dir);
+    CHECK(n>0 && (size_t)n<sizeof path);
+    XF_FontSet *set=xf_fonts_create();
+    XF_GlyphRun *run=xf_run_create();
+    const char text[]="e❤👩💻";
+    XF_Style style={.direction=HB_DIRECTION_LTR};
+    CHECK(set && run && xf_fonts_add_path(set,path,40));
+    CHECK(xf_run_shape(run,set,text,sizeof(text)-1,0,sizeof(text)-1,&style));
+    XF_Metrics m=xf_run_metrics(run);
+    CHECK(m.count==4 && !m.missing && m.advance_x==64*24*4);
+    XF_Bitmap b;
+#ifdef XF_OTSVG
+    for (int px=20;px<=60;px+=20) compare(path,px,false,false);
+    for (int i=0;i<8;i++) {
+        CHECK(xf_run_bitmap(run,0,0,i%2?0xaabbcc:0x112233,&b));
+        CHECK(b.format==XF_BGRA && b.width==24 && b.height==24 && b.left==-8 && b.top==28);
+        CHECK(!memcmp(b.pixels,i%2?"\xcc\xbb\xaa\xff":"\x33\x22\x11\xff",4));
+        CHECK(xf_run_bitmap(run,2,0,0,&b));
+        CHECK(b.format==XF_BGRA && b.width==20 && b.height==24 && b.left==0 && b.top==16);
+        CHECK(!memcmp(b.pixels,"\x33\x88\x11\xff",4));
+    }
+    FT_Library ft;
+    FT_Face face;
+    CHECK(!FT_Init_FreeType(&ft) && !FT_New_Face(ft,path,0,&face));
+    CHECK(!xf_ft_size(face,40*64));
+    CHECK(xf_ft_paint(face,6,40*64,false,0,0)==FT_Err_Invalid_Pixel_Size);
+    CHECK(!xf_ft_paint(face,7,40*64,false,0,0) && face->glyph->bitmap.pixel_mode==FT_PIXEL_MODE_GRAY);
+    CHECK(!xf_ft_paint(face,3,40*64,false,0,0) && face->glyph->bitmap.pixel_mode==FT_PIXEL_MODE_BGRA);
+    FT_Done_Face(face);
+    FT_Done_FreeType(ft);
+    puts("SVG gzip layers, foreground, baseline, root viewBox, output and document limits OK");
+#else
+    CHECK(xf_run_bitmap(run,0,0,0,&b) && b.format==XF_A8 && b.pixels);
+#endif
+    CHECK(xf_run_bitmap(run,3,0,0,&b) && b.format==XF_A8 && b.pixels);
+    xf_run_destroy(run);
+    xf_fonts_destroy(set);
+    puts("SVG outline fallback OK");
+}
+
 int main(int argc,char **argv) {
+#ifdef XF_OTSVG
+    if (argc==4 && !strcmp(argv[2],"--svg")) {
+        all_paints(argv[3],true);
+        argc=2;
+    }
+#endif
 #ifdef XF_COLRV1
     if (argc==4 && !strcmp(argv[2],"--noto-colr")) {
         noto_paint(argv[3]);
-        all_paints(argv[3]);
+        all_paints(argv[3],false);
         argc=2;
     }
 #endif
     CHECK(argc==2 || argc==3);
+    svg_glyphs(argv[1]);
     for (int i=0;i<2;i++) {
         char path[4096];
         int n=snprintf(path,sizeof path,"%s/%s.ttf",argv[1],i?"bitmap":"layers");

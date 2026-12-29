@@ -114,6 +114,10 @@ run.trim();
 
 把 `XFONT_TEST_COLRV1` 设为 [Noto COLRv1](https://github.com/googlefonts/noto-emoji/tree/v2.047/fonts) 文件路径后运行 `./verify.sh "$FONTS" --browser`。测试检查横向和纵向渐变、负边距、前景色、调色板切换及超限后的恢复。另在 32 px 遍历 Noto 2.047 的 3,845 个和 2.055 的 4,012 个彩色绘图记录，均生成可见的预乘像素。这个遍历只检查输出非空和通道范围。
 
+桌面端可独立加 `-DXFONT_OTSVG=ON`，依赖启用 SVG 表的 FreeType 2.12+、HarfBuzz、pkg-config、[librsvg 2.48+](https://gnome.pages.gitlab.gnome.org/librsvg/Rsvg-2.0/method.Handle.render_layer.html)、Cairo 和 zlib。发布时随应用提供 `xfont_svg` 动态库。按 [OpenType SVG](https://learn.microsoft.com/en-us/typography/opentype/spec/svg) 的 `glyphN` 选择静态图层，保留基线、变换、透明度、`viewBox` 和 `currentColor`。不提供脚本、动画或 CPAL 样式变量映射。
+
+每个塑形实例最多保留一份已解析的 SVG 文档。单份文档的输入和解压后大小各限 16 MiB，未启用、缺少目标图层、格式不支持或文档超限时使用原轮廓。以基线原点为中心的绘制区域单边最多 4,096 像素，总计不超过 4,194,304 像素，超限返回绘制错误。此限制不包含第三方解析器的内存。将 `XFONT_TEST_OTSVG` 设为 [Google Fonts 测试字体](https://github.com/googlefonts/color-fonts/tree/main/fonts) 中 `noto-picosvgz.ttf` 的路径，运行 `./verify.sh "$FONTS" --browser` 可覆盖共享文档、gzip、前景色、缺层回退、容量和全字库可见性检查。
+
 ### 字体来源与实例
 
 单次使用可以直接 `fonts.add(path,32)`。同一文件需要多个字号、不同轴值或 TTC 索引时，先打开一个 `XFontFace`，再调用 `fonts.attach(face,32,index: 0,axes: "wght=650,wdth=90")`。每个实例保留独立的 FreeType 与 HarfBuzz 字体状态。轴值按字体范围截取，后面的同名项优先，某个后备字体没有的轴会跳过。最多 32 个轴。

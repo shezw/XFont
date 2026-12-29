@@ -11,4 +11,5 @@ static inline bool xf_paint_bounds(unsigned width, unsigned height) {
 FT_Error xf_paint_buffer(FT_Face, uint32_t id, int left, int top, unsigned width, unsigned height);
 FT_Error xf_colrv1(FT_Face, hb_font_t *, uint32_t id, int32_t size26,
                    uint16_t palette, uint32_t foreground);
+FT_Error xf_otsvg(FT_Face, hb_font_t *, uint32_t id, int32_t size26, uint32_t foreground);
 #endif

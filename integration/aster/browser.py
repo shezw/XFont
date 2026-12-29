@@ -22,7 +22,7 @@ def check(test, message):
         raise RuntimeError(message)
 
 
-def run(driver, fonts, work, fixtures=None, variable_cjk=None, color=True, colrv1=False):
+def run(driver, fonts, work, fixtures=None, variable_cjk=None, color=True, colrv1=False, otsvg=False):
     app = work / "app"
     app.mkdir()
     for name in (LATIN, CJK):
@@ -241,11 +241,12 @@ console.log("xfont-cssom-ok");
         def pixels(data):
             return Counter(v for (v,) in iter_unpack("<I", data))
 
-        for name in ("layers", "bitmap"):
+        formats=("layers", "bitmap", "svg") if otsvg else ("layers", "bitmap")
+        for name in formats:
             shutil.copyfile(fixtures/(name+".ttf"),app/(name+".ttf"))
         for px in (40,20,60):
             results=[]
-            for name in ("layers", "bitmap"):
+            for name in formats:
                 css=("@font-face{font-family:Color;src:url('"+name+".ttf')}"
                      "body{font-family:Color;color:#00af10;font-size:"+str(px)+"px}")
                 frame, ids=render(f"{name}-{px}", "❤❤", extra=css)
@@ -254,7 +255,7 @@ console.log("xfont-cssom-ok");
                 check(ids==[3] and counts[0xffff0000]==counts[0xff7f7fff]==area,
                       f"{name}-{px} unexpected BGRA blend {counts.most_common(5)}, glyphs {ids}")
                 results.append(frame)
-            check(results[0]==results[1],f"COLR/CBDT metrics or bitmap mismatch at {px}px")
+            check(all(p==results[0] for p in results),f"{formats} metrics or bitmap mismatch at {px}px")
         layered="@font-face{font-family:Color;src:url('layers.ttf')}body{font-family:Color;font-size:40px}"
         frame,_=render("palette-foreground",
                        "<span style='color:#112233'>e</span><span style='color:#cc8800'>e</span>"
@@ -266,6 +267,15 @@ console.log("xfont-cssom-ok");
         check(counts[0xffff7f7f]==288 and counts[0xffbfbfff]==288,
               f"opacity applied incorrectly {counts.most_common(4)}")
         print("COLR, CBDT, strike scaling, foreground colors and alpha passed")
+        if otsvg:
+            css=layered.replace("layers.ttf","svg.ttf")+"body{padding-left:12px}"
+            frame,_=render("svg-foreground",
+                           "<span style='color:#112233'>e</span><span style='color:#cc8800'>e</span>"
+                           "<span style='color:#112233'>e</span>",extra=css)
+            ink=pixels(frame)
+            check(ink[0xff112233]==1152 and ink[0xffcc8800]==576,
+                  f"SVG foreground clipped or reused the wrong ink {ink.most_common(5)}")
+            print("OpenType SVG exact COLR/CBDT frame parity, foreground and ink cache passed")
         if colrv1:
             shutil.copyfile(fixtures/"paint.ttf",app/"paint.ttf")
             css=("@font-face{font-family:Paint;src:url('paint.ttf')}"
@@ -309,12 +319,13 @@ if __name__ == "__main__":
     parser.add_argument("--variable-cjk", type=Path, help="optional NotoSansCJKsc-VF.ttf")
     parser.add_argument("--no-color", action="store_true", help="XFONT_COLOR=OFF build")
     parser.add_argument("--colrv1", action="store_true", help="require XFONT_COLRV1 and paint.ttf")
+    parser.add_argument("--otsvg", action="store_true", help="require XFONT_OTSVG and svg.ttf")
     args = parser.parse_args()
-    if args.colrv1 and (not args.fixtures or args.no_color):
-        parser.error("--colrv1 needs --fixtures and a color build")
+    if (args.colrv1 or args.otsvg) and (not args.fixtures or args.no_color):
+        parser.error("color options need --fixtures and a color build")
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1)
+        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1, args.otsvg)
     else:
         with tempfile.TemporaryDirectory() as root:
-            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1)
+            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1, args.otsvg)
