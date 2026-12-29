@@ -75,6 +75,46 @@ bool xf_hb_run32_ex(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
            hb_buffer_get_content_type(buffer)==HB_BUFFER_CONTENT_TYPE_GLYPHS;
 }
 
+static bool selector(uint32_t cp) {
+    return (cp>=0xfe00 && cp<=0xfe0f) || (cp>=0xe0100 && cp<=0xe01ef) ||
+           (cp>=0x180b && cp<=0x180d) || cp==0x180f;
+}
+
+XF_Match xf_hb_match32(hb_font_t *font, hb_buffer_t *b, const uint32_t *cp, size_t n,
+                       const hb_segment_properties_t *props, const hb_feature_t *features,
+                       unsigned count) {
+    if (!font || !b || !cp || !n || n>INT_MAX || (count && !features))
+        return XF_MATCH_ERROR;
+    bool variant=true, joined=false, symbol=false, sequence=false;
+    for (size_t i=0; i<n; ++i) {
+        uint32_t c=cp[i];
+        if (i && selector(c)) {
+            hb_codepoint_t g;
+            if (!hb_font_get_variation_glyph(font,cp[i-1],c,&g) || !g) variant=false;
+        }
+        if (c==0x200d) joined=true;
+        if (hb_unicode_general_category(hb_unicode_funcs_get_default(),c)==
+            HB_UNICODE_GENERAL_CATEGORY_OTHER_SYMBOL) symbol=true;
+        if (i && ((c>=0x1f3fb && c<=0x1f3ff) || (c>=0x1f1e6 && c<=0x1f1ff) ||
+                  (c>=0xe0020 && c<=0xe007f) || c==0x20e3)) sequence=true;
+    }
+    hb_buffer_reset(b);
+    hb_buffer_set_flags(b,HB_BUFFER_FLAG_BOT | HB_BUFFER_FLAG_EOT |
+                          HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
+    if (props) hb_buffer_set_segment_properties(b,props);
+    if (!hb_buffer_get_language(b)) hb_buffer_set_language(b,hb_language_from_string("und",-1));
+    hb_buffer_add_utf32(b,cp,(int)n,0,(int)n);
+    hb_buffer_guess_segment_properties(b);
+    if (!hb_shape_full(font,b,features,count,NULL) || !hb_buffer_allocation_successful(b))
+        return XF_MATCH_ERROR;
+    unsigned size;
+    const hb_glyph_info_t *info=hb_buffer_get_glyph_infos(b,&size);
+    for (unsigned i=0; i<size; ++i)
+        if (!info[i].codepoint) return XF_MATCH_MISSING;
+    if (!variant || ((sequence || (joined && symbol)) && size!=1)) return XF_MATCH_BASE;
+    return XF_MATCH_FULL;
+}
+
 FT_Error xf_ft_render(FT_Face face, uint32_t id, int32_t size26, bool bold) {
     if (!face || size26 <= 0) return FT_Err_Invalid_Argument;
     const bool edit = bold || size26 < 64;

@@ -15,6 +15,12 @@ export ASTER="$PWD/build/aster-browser"
 
 浏览器版本将 `font-kerning`、`font-feature-settings` 和 `font-variant-ligatures/caps/numeric/east-asian/position` 对应的长属性传给同一次 HarfBuzz 塑形。每个显式列表最多 32 项，靠后的显式设置覆盖高层选项和同名项。不使用这些属性时无需为每个 CSS 节点分配额外的选项表。布局缓存比较设置内容，短文本和固有宽度缓存遇到非默认设置时绕过。输入框、占位符、多行文本框、下拉框及图片替代文字沿用节点语言。补丁基于 Aster fe9dab9 的本地开发树，沿用其 [BSD-3-Clause](patches/LICENSE) 许可，原版权声明随源码树保留。
 
+### 动态文本和按簇回退
+
+主字体裁剪后，运行期输入的地址、联系人等内容仍需可用的后备字库。按 CSS 家族列表顺序声明，例如 `font-family: AppSubset, RegionalFallback`。未声明的字库不会自动加入包。Aster 自带的宿主字体也会参与回退，验证缺字时须检查宿主实际注册的文件。
+
+单码点沿用原有 cmap 缓存。对多码点字素，网页的字体请求和最终排版都用 HarfBuzz 检查能否组合。命中顺序为完整字形、保留基字的呈现、覆盖最多的候选。支持组合重音、UVS、区域旗帜和常用 emoji ZWJ 序列。无可用字体时保留缺字结果供上层诊断。探测使用簇本身，最终塑形仍将连续同字体文本合并，带上整行上下文。合成单字形用作 emoji 序列的优先条件，多字形呈现可能降到次选。
+
 ## 构建
 
 在 XFont 目录执行。提前准备好 Aster 依赖、XJS 的同版本 libxjs.a、Python 3、`hb-subset` 和 `hb-shape`。安装 FFmpeg 后还会导出 PNG。变量 `ASTER`、`XJS`、`ROMAN`、`SAMPLES` 分别指向四个项目的根目录，使用绝对路径。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。
@@ -31,8 +37,10 @@ cmake -S "$ASTER" -B build/web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/web --target aster_view_demo aster_text_fixtures -j 8
 python3 integration/aster/drivers.py "$ASTER" build/web
 python3 integration/aster/test_assets.py
-# 使用上面的浏览器源码树时额外运行。
-python3 integration/aster/browser.py build/web/xf-drivers/xfont build/web/runtime/text-fixtures/app
+# 使用浏览器源码树时额外运行。合成样本使用 fontTools。
+python3 tests/make_fonts.py build/fixtures
+python3 integration/aster/browser.py build/web/xf-drivers/xfont build/web/runtime/text-fixtures/app \
+  --fixtures build/fixtures
 python3 integration/aster/samples.py --apps "$SAMPLES/apps" \
   --control build/web/xf-drivers/control --xfont build/web/xf-drivers/xfont \
   --fonts build/web/runtime/text-fixtures/app --out build/release --compact

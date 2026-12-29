@@ -20,13 +20,13 @@ def check(test, message):
         raise RuntimeError(message)
 
 
-def run(driver, fonts, work):
+def run(driver, fonts, work, fixtures=None):
     app = work / "app"
     app.mkdir()
     for name in (LATIN, CJK):
         shutil.copyfile(fonts/name, app/name)
 
-    def render(name, body, style="", language="en", extra=""):
+    def render(name, body, style="", language="en", extra="", missing=False, frames=1):
         source = f"""<!doctype html><html lang="{language}"><meta charset="utf-8">
 <style>
 @font-face{{font-family:Latin;src:url('{LATIN}')}}
@@ -40,7 +40,7 @@ input,textarea{{width:420px;height:82px}}
         (app/"index.html").write_text(source, encoding="utf-8")
         target = work/(name+".argb")
         proc = subprocess.run([driver, "--app", app, "--backend", "roman", "--headless",
-                               "--frames", "1", "--budget-mib", "unlimited", "--viewport",
+                               "--frames", str(frames), "--budget-mib", "unlimited", "--viewport",
                                f"{WIDTH}x{HEIGHT}", "--dump", target], cwd=work,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, timeout=20, errors="replace")
@@ -48,7 +48,8 @@ input,textarea{{width:420px;height:82px}}
         (work/(name+".log")).write_text(log)
         check(proc.returncode == 0 and "status=ok exceptions=0" in log, name+" failed: "+log[-420:])
         ids = [int(v) for v in re.findall(r"xf-glyph \d+ (\d+)", log)]
-        check(ids and 0 not in ids and "xf-missing" not in log, name+" missing glyphs or tracing")
+        check(ids and ("xf-missing" in log)==missing and (missing or 0 not in ids),
+              name+" unexpected coverage or missing tracing\n"+log[-560:])
         data = target.read_bytes()
         check(len(data) == WIDTH*HEIGHT*4, name+" truncated frame")
         return data, ids
@@ -94,6 +95,41 @@ input,textarea{{width:420px;height:82px}}
         _, ids = render(kind, html, language="zh-Hans")
         check(ids==jp, f"{kind} expected {jp}, got {ids}")
     print("Locale passed for body, inline, input, placeholder and textarea")
+    # The content is absent at packaging time. A compact primary font covers
+    # the surrounding UI, a second face supplies only the unseen text.
+    address = "张三 深圳市南山区"
+    data = ",".join(str(ord(c)) for c in address)
+    script = ('<div id="recipient"></div><script>'
+              'document.getElementById("recipient").textContent='
+              'String.fromCharCode('+data+');</script>')
+    original = render("address-full", address, language="zh-Hans",
+                      extra="body{font-family:Han}")[0]
+    # The Aster demo registers the native Noto file by name, too. Replace it
+    # to prevent an implicit full font from making the negative control pass.
+    (app/CJK).rename(app/"fallback.otf")
+    subprocess.run(["hb-subset", fonts/CJK, "--text=三 市区", "--retain-gids",
+                    "--output-file="+str(app/CJK)], check=True)
+    primary = "@font-face{font-family:Extra;src:url('fallback.otf')}"
+    render("address-missing", script, language="zh-Hans", frames=3, missing=True,
+           extra="body{font-family:Han}")
+    fallback, _ = render("address-fallback", script, language="zh-Hans", frames=3,
+                         extra=primary+"body{font-family:Han,Extra}")
+    check(fallback==original, "dynamic address differed from full CJK")
+    check(len(set(re.findall(r"xf-glyph (\d+)", (work/"address-fallback.log").read_text())))==2,
+          "expected glyphs from both the primary and the fallback face")
+    print("Dynamic CJK passed with a subset followed by an explicit fallback")
+    if fixtures:
+        for file in ("base.ttf", "full.ttf"):
+            shutil.copyfile(fixtures/file, app/file)
+        faces = ("@font-face{font-family:A;src:url('base.ttf')}"
+                 "@font-face{font-family:B;src:url('full.ttf')}")
+        for name, value, gid in [("vs", "❤\ufe0f", 10), ("zwj", "👩\u200d💻", 11),
+                                 ("flag", "🇨🇳", 12), ("accent", "e\u0301", 9)]:
+            control, ids = render(name+"-control", value, extra=faces+"body{font-family:B}")
+            check(ids==[gid], f"{name} expected gid {gid}, got {ids}")
+            test, ids = render(name+"-fallback", value, extra=faces+"body{font-family:A,B}")
+            check(test==control and ids==[gid], f"{name} failed cluster fallback with {ids}")
+        print("Variation selectors, joined emoji, flag pairs and canonical equivalence passed")
 
 
 if __name__ == "__main__":
@@ -101,10 +137,11 @@ if __name__ == "__main__":
     parser.add_argument("driver", type=Path)
     parser.add_argument("fonts", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--fixtures", type=Path, help="directory created by tests/make_fonts.py")
     args = parser.parse_args()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve())
+        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures)
     else:
         with tempfile.TemporaryDirectory() as root:
-            run(args.driver.resolve(), args.fonts.resolve(), Path(root))
+            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures)

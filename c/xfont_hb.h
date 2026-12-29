@@ -35,6 +35,14 @@ bool xf_hb_run32_ex(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
                     size_t total, size_t start, size_t length, hb_direction_t direction,
                     hb_script_t script, hb_language_t language,
                     const hb_feature_t *features, unsigned count, hb_buffer_flags_t extra);
+/* Probe exactly one extended grapheme. A base-only match is usable if no
+ * later font supports the requested variant or joined emoji presentation.
+ * The probe consumes buffer contents. Pass NULL props for Unicode defaults. */
+typedef enum {
+    XF_MATCH_ERROR = -1, XF_MATCH_MISSING, XF_MATCH_BASE, XF_MATCH_FULL
+} XF_Match;
+XF_Match xf_hb_match32(hb_font_t *, hb_buffer_t *, const uint32_t *, size_t,
+                       const hb_segment_properties_t *, const hb_feature_t *, unsigned);
 /* Face already sized to max(64, size26) by the owner. On success the FT slot
  * holds the rendered glyph. Keep the original FT error for host accounting. */
 FT_Error xf_ft_render(FT_Face face, uint32_t id, int32_t size26, bool bold);

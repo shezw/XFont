@@ -16,6 +16,16 @@
  } AsterTextStyle;
  typedef enum { ASTER_TEXT_SPAN,ASTER_TEXT_INLINE_START,ASTER_TEXT_INLINE_END } AsterTextSpanKind;
  typedef struct {
+@@ -115,6 +117,9 @@
+  * Malformed UTF-8 has the same replacement behavior as text layout. Font I/O
+  * and allocator failures are errors, never silently reported as missing glyphs. */
+ AsterStatus aster_text_font_covers_text(AsterText *,uint32_t font_id,const char *utf8,size_t,bool *out);
++/* One grapheme. Web-font demand may need a later face even if every base
++ * codepoint is mapped by this one. */
++AsterStatus aster_text_font_matches_cluster(AsterText *,uint32_t,const char *,size_t,bool *);
+ AsterStatus aster_text_font_metrics(AsterText *text,uint32_t font_id,float size,AsterFontMetrics *out);
+ AsterStatus aster_text_layout(AsterText *text, const char *utf8, size_t length,
+                               const AsterTextStyle *style, AsterTextLayout **out);
 --- a/src/css/block_serialize.c
 +++ b/src/css/block_serialize.c
 @@ -144,6 +144,16 @@
@@ -148,9 +158,120 @@
      CSS_GRAMMAR_FONT_STYLE,CSS_GRAMMAR_LINE_HEIGHT,CSS_GRAMMAR_TRANSFORM,CSS_GRAMMAR_TRANSLATE,CSS_GRAMMAR_ROTATE,CSS_GRAMMAR_SCALE,CSS_GRAMMAR_ORIGIN,CSS_GRAMMAR_CONTENT,CSS_GRAMMAR_MOTION,CSS_GRAMMAR_SHADOW,CSS_GRAMMAR_TEXT_SHADOW,CSS_GRAMMAR_BACKGROUND,CSS_GRAMMAR_FILTER,CSS_GRAMMAR_GRID_TRACKS,CSS_GRAMMAR_GRID_LINE,CSS_GRAMMAR_GRID_FLOW,CSS_GRAMMAR_GRID_AREAS,CSS_GRAMMAR_POSITION,CSS_GRAMMAR_OBJECT_FIT,CSS_GRAMMAR_ASPECT_RATIO,CSS_GRAMMAR_SCROLLBAR_GUTTER,CSS_GRAMMAR_TEXT_DECORATION_LINE,CSS_GRAMMAR_CONTAIN,CSS_GRAMMAR_COLOR_SCHEME,CSS_GRAMMAR_CONTAINER_NAME,CSS_GRAMMAR_SCROLL_SNAP_TYPE,CSS_GRAMMAR_SCROLL_SNAP_ALIGN,CSS_GRAMMAR_CLIP_PATH,CSS_GRAMMAR_CLIP
  #if SVG_ENABLE
      ,CSS_GRAMMAR_SVG_PAINT,CSS_GRAMMAR_SVG_LENGTH,CSS_GRAMMAR_SVG_REFERENCE
+--- a/src/text/font.c
++++ b/src/text/font.c
+@@ -2,6 +2,9 @@
+  * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
+ #include "text_internal.h"
+ #include "layout_cache.h"
++#ifdef ASTER_XFONT_RUNTIME
++#include "xfont_match.h"
++#endif
+ #include <limits.h>
+ #if MCU_OPTIMIZE
+ #include FT_ADVANCES_H
+@@ -456,6 +459,34 @@
+     return hb_unicode_general_category(hb_unicode_funcs_get_default(),cp)==HB_UNICODE_GENERAL_CATEGORY_FORMAT;
+ #endif
+ }
++AsterStatus aster_text_font_matches_cluster(AsterText *t,uint32_t id,const char *utf8,size_t length,bool *out)
++{
++#ifdef ASTER_XFONT_RUNTIME
++    if(out)*out=false;
++    if(!t || !out || (!utf8 && length) || !aster_text_font_present(t,id))return ASTER_INVALID;
++    if(t->owner->closed)return ASTER_CLOSED;
++    uint32_t first;
++    if(length && aster_text_decode((const unsigned char *)utf8,length,&first)<length){
++        if(length>INT_MAX || length>SIZE_MAX/sizeof(uint32_t))return ASTER_LIMIT;
++        uint32_t small[32],*cp=length<=32?small:aster_allocate(t->owner,length*sizeof(*cp));
++        if(!cp)return ASTER_NOMEM;
++        size_t n=0;
++        for(size_t at=0;at<length;)
++            at+=aster_text_decode((const unsigned char *)utf8+at,length-at,&cp[n++]);
++        t->scope.failed=false;
++        for(size_t i=0;i<ASTER_MAX_FONTS;++i)t->fonts[i].io_status=ASTER_OK;
++        AsterVendorScope *previous=aster_vendor_enter(&t->scope);
++        int px=aster_font(t,id)->size;
++        XF_Match match;
++        AsterStatus s=text_match_cluster(t,id,px>0?px:16*64,cp,n,NULL,NULL,&match);
++        aster_vendor_leave(previous);
++        if(cp!=small)aster_free(t->owner,cp);
++        if(s==ASTER_OK)*out=match==XF_MATCH_FULL;
++        return s;
++    }
++#endif
++    return aster_text_font_covers_text(t,id,utf8,length,out);
++}
+ AsterStatus aster_text_font_covers_text(AsterText *t,uint32_t id,const char *utf8,size_t length,bool *out)
+ {
+     if(out)*out=false;
 --- a/src/text/layout.c
 +++ b/src/text/layout.c
-@@ -406,7 +406,7 @@
+@@ -1,6 +1,9 @@
+ /* Aster | A S T E R | 2026-11-16
+  * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
+ #include "text_internal.h"
++#ifdef ASTER_XFONT_RUNTIME
++#include "xfont_match.h"
++#endif
+ #include "visibility.h"
+ #include "layout_cache.h"
+ #include "edges.h"
+@@ -253,7 +256,7 @@
+     }
+     set_linebreaks_utf32(w->cp,w->count,language,w->line_break);
+ }
+-static void itemize(AsterText *t,TextWork *w,size_t start,size_t end,const TextStyle *styles)
++static AsterStatus itemize(AsterText *t,TextWork *w,size_t start,size_t end,const TextStyle *styles)
+ {
+ #if !MCU_OPTIMIZE
+     itemize_scripts(w,start,end);
+@@ -275,7 +278,7 @@
+                 if(f0 && !f0->range_count && ((f0->ascii_known[0]&m0)==m0) && ((f0->ascii_covered[0]&m0)==m0) &&
+                    ((f0->ascii_known[1]&m1)==m1) && ((f0->ascii_covered[1]&m1)==m1)){
+                     for(size_t i=start;i<end;++i)w->font[i]=f0_id;
+-                    return;
++                    return ASTER_OK;
+                 }
+             }
+         }
+@@ -288,11 +291,26 @@
+         size_t best=font_order[0], score=0;
+         for (size_t index=0;index<styles[w->span[i]].font_count;++index) {
+             uint32_t font=font_order[index];
++#ifdef ASTER_XFONT_RUNTIME
++            if(stop-i>1){
++                const TextStyle *style=&styles[w->span[i]];
++                hb_segment_properties_t props=HB_SEGMENT_PROPERTIES_DEFAULT;
++                props.direction=(w->levels[i]&1)?HB_DIRECTION_RTL:HB_DIRECTION_LTR;
++                props.language=hb_language_from_string(style->source->language?style->source->language:"und",-1);
++                props.script=w->script[i];
++                XF_Match match;
++                AsterStatus s=text_match_cluster(t,font,style->size,w->cp+i,stop-i,&props,&style->source->ot,&match);
++                if(s!=ASTER_OK)return s;
++                if(match==XF_MATCH_FULL){best=font;break;}
++                if(match==XF_MATCH_BASE && score<stop-i+1){best=font;score=stop-i+1;}
++                if(score>stop-i)continue;
++            }
++#endif
+             size_t covered=0;
+             for (size_t j=i;j<stop;++j)
+                 if (aster_text_ignorable(w->cp[j]) || aster_font_covers(t,aster_font(t,font),w->cp[j])) ++covered;
+             if (covered>score) { best=font; score=covered; }
+-            if (covered==stop-i) break;
++            if (stop-i==1 && covered==1) break;
+         }
+         for (size_t j=i;j<stop;++j) {
+             w->font[j]=(uint32_t)best;
+@@ -303,6 +321,7 @@
+         }
+         i=stop;
+     }
++    return ASTER_OK;
+ }
+ static AsterStatus append_glyph(AsterTextLayout *l, AsterGlyph glyph)
+ {
+@@ -406,7 +425,7 @@
      bool bold=emit && style->source->synthetic_bold && !(af->face->style_flags & FT_STYLE_FLAG_BOLD);
      float scale=style->size<64 ? style->size/64.0f : 1.0f;
      size_t run_len=run.end-run.start;
@@ -159,7 +280,7 @@
                     run.start==line_start && run.end==line_end &&
                     run_len>0 && run_len<=TEXT_SHAPE_CACHE_MAX_LEN;
      const char *lang_str=style->source->language ? style->source->language : "und";
-@@ -564,7 +564,7 @@
+@@ -564,7 +583,7 @@
      if (a->source->object || b->source->object) return false;
      if (a==b) return true;
      const char *al=a->source->language ? a->source->language : "und",*bl=b->source->language ? b->source->language : "und";
@@ -168,7 +289,7 @@
  }
  static AsterStatus shape_line(AsterTextLayout *l, TextWork *w, const TextStyle *styles,
                               size_t start, size_t end, TextBidiBase base,
-@@ -610,7 +610,7 @@
+@@ -610,7 +629,7 @@
  static bool prepare_style(AsterText *t,const AsterTextStyle *source,TextStyle *out)
  {
      if (!source || !isfinite(source->size) || source->size<0 || source->size>4096 ||
@@ -177,7 +298,16 @@
          (source->font_count && !source->fonts)) return false;
      if (source->object && (!isfinite(source->object->advance) || !isfinite(source->object->ascent) || !isfinite(source->object->descent))) return false;
      *out=(TextStyle){.source=source,.size=(int)lroundf(source->size*64)};
-@@ -1273,7 +1273,7 @@
+@@ -989,7 +1008,7 @@
+         TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
+             paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
+         if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
+-        itemize(t,&w,start,end,styles);
++        s=itemize(t,&w,start,end,styles);if(s!=ASTER_OK)goto done;
+         /* Mandatory line separators end shaping context, but keep the same
+          * paragraph embedding levels and base direction (notably U+2028). */
+         for (size_t hard_start=start;hard_start<=end;) {
+@@ -1273,7 +1292,7 @@
      uint64_t ic_hash=0;
      uint8_t ic_flags=0,ic_lang_len=0;
      const char *ic_lang="und";
@@ -186,6 +316,15 @@
          (span_count==0 || (span_count==1 && spans[0].kind==ASTER_TEXT_SPAN && !spans[0].style.object)) &&
          styles[0].font_count<=4) {
          const AsterTextStyle *ts=styles[0].source;
+@@ -1360,7 +1379,7 @@
+         TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
+             paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
+         if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
+-        itemize(t,&w,start,end,styles);
++        s=itemize(t,&w,start,end,styles);if(s!=ASTER_OK)goto done;
+         for (size_t hard_start=start;hard_start<=end;) {
+             size_t hard_end=w.ascii_ltr ? end : hard_start;
+             if (!w.ascii_ltr) while (hard_end<end && (paragraph->single_line || (w.cp[hard_end]!=0x2028 && w.cp[hard_end]!='\v' && w.cp[hard_end]!='\f'))) ++hard_end;
 --- a/src/text/layout_cache.c
 +++ b/src/text/layout_cache.c
 @@ -29,6 +29,11 @@
@@ -232,6 +371,15 @@
  #include "font_family.h"
  #include "internal.h"
  #include "cutils.h"
+@@ -233,7 +236,7 @@
+ {
+     for(size_t i=0;i<request->count;++i)if(!request->clusters[i].resolved){bool covered=request->metrics;
+         AsterStringView text=request->clusters[i].text;
+-        AsterStatus status=request->metrics?ASTER_OK:aster_text_font_covers_text(set->text,id,text.data,text.length,&covered);
++        AsterStatus status=request->metrics?ASTER_OK:aster_text_font_matches_cluster(set->text,id,text.data,text.length,&covered);
+         if(status!=ASTER_OK)return status;request->clusters[i].resolved=covered;}
+     return ASTER_OK;
+ }
 @@ -317,6 +320,20 @@
          roundf(metrics.ascent)+roundf(metrics.descent)+roundf(metrics.line_height-metrics.ascent-metrics.descent)};
      return status;
