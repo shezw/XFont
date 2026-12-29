@@ -1,0 +1,37 @@
+// XFont | X F O N T | 2026-12-29
+// @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com
+import xfont.browser;
+extern "C" include "stdio.h";
+
+fn main(i32 argc, char** argv) -> i32 {
+    if argc != 3 { return 1; }
+    XFontSet fonts;
+    if !fonts.open() { return 2; }
+    defer fonts.close();
+    if !fonts.add(argv[1],32) || !fonts.add(argv[2],32) { return 3; }
+
+    XGlyphRun run;
+    if !run.open() { return 4; }
+    defer run.close();
+    if !run.shape(fonts,"office中文",language: "zh-Hans",editable: true) { return 5; }
+    if run.missing != 0 || run.count != 6 { return 6; }
+    XPosition glyph;
+    i64 width = 0;
+    for (usize i=0; i<run.count; i++) {
+        if !run.position(i,glyph) { return 7; }
+        width += glyph.advance_x;
+        _ = printf("face=%u id=%u bytes=[%u,%u)\n",glyph.face,glyph.id,glyph.start,glyph.end);
+    }
+    if width != run.advance_x || glyph.face != 1 || glyph.end != 12 { return 8; }
+    i64 coord = 0;
+    u32 byte = 0;
+    if !run.caret(2,&coord) || !run.hit(coord,&byte) || byte != 2 { return 9; }
+    XGlyph mask;
+    if !run.glyph(5,mask) || mask.width == 0 { return 10; }
+
+    if !run.range(fonts,"!office!",1,6,features: "kern=0,liga=0") { return 11; }
+    if run.count != 6 || !run.position(0,glyph) || glyph.start != 1 { return 12; }
+    if run.shape(fonts,"abc",direction: "foo") || run.count != 0 || run.caret(0,&coord) { return 13; }
+    if !run.shape(fonts,"骨春",direction: "ttb",language: "ja") || run.advance_y >= 0 { return 14; }
+    return 0;
+}

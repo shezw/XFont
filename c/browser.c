@@ -1,0 +1,359 @@
+/* XFont | X F O N T | 2026-12-29
+ * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
+#include "browser_internal.h"
+#include "live.h"
+#include <hb-ot.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <unicode/ubrk.h>
+#include <unicode/uchar.h>
+#include <unicode/utf8.h>
+#include <unicode/utext.h>
+
+static void *reserve(void *data, size_t *capacity, size_t wanted, size_t unit) {
+    if (wanted<=*capacity) return data;
+    size_t limit=SIZE_MAX/unit;
+    if (wanted>limit) return NULL;
+    size_t n=*capacity ? *capacity : 4;
+    while (n<wanted && n<=limit/2) n*=2;
+    if (n<wanted) n=wanted;
+    void *p=realloc(data,n*unit);
+    if (p) *capacity=n;
+    return p;
+}
+
+XF_FontSet *xf_fonts_create(void) { return calloc(1,sizeof(XF_FontSet)); }
+void xf_fonts_destroy(XF_FontSet *set) {
+    if (!set) return;
+    for (size_t i=0;i<set->count;i++) xf_live_close(set->faces[i].owner);
+    free(set->faces);
+    free(set);
+}
+
+bool xf_fonts_add(XF_FontSet *set, XF_HB *hb) {
+    if (!set || set->count>=UINT32_MAX || !hb || !hb->face || !hb->font || !hb->buffer)
+        return false;
+    XF_Entry *p=reserve(set->faces,&set->capacity,set->count+1,sizeof *p);
+    if (!p) return false;
+    set->faces=p;
+    set->faces[set->count++]=(XF_Entry){hb,NULL};
+    return true;
+}
+
+bool xf_fonts_add_path(XF_FontSet *set, const char *path, uint32_t px) {
+    if (!set) return false;
+    void *owner=xf_live_open(path,px);
+    if (!xf_fonts_add(set,xf_live_hb(owner))) { xf_live_close(owner); return false; }
+    set->faces[set->count-1].owner=owner;
+    return true;
+}
+
+XF_GlyphRun *xf_run_create(void) { return calloc(1,sizeof(XF_GlyphRun)); }
+void xf_run_trim(XF_GlyphRun *r) {
+    if (!r) return;
+    free(r->positions);
+    free(r->cells);
+    *r=(XF_GlyphRun){0};
+}
+void xf_run_destroy(XF_GlyphRun *r) { xf_run_trim(r); free(r); }
+
+static void reset(XF_GlyphRun *r) {
+    r->fonts=NULL;
+    r->cells_used=0;
+    r->ready=false;
+    r->metrics=(XF_Metrics){0};
+}
+
+static bool neutral(hb_script_t s) {
+    return s==HB_SCRIPT_INHERITED || s==HB_SCRIPT_COMMON || s==HB_SCRIPT_UNKNOWN;
+}
+
+/* Split on extended grapheme boundaries, never on codepoints within one.
+ * ICU UText indices on UTF-8 retain the caller's original byte offsets. */
+static bool split(XF_GlyphRun *r, const char *line, int32_t len, int32_t start,
+                  int32_t end, hb_script_t script) {
+    UErrorCode error=U_ZERO_ERROR;
+    UText source=UTEXT_INITIALIZER;
+    utext_openUTF8(&source,line,len,&error);
+    UBreakIterator *it=ubrk_open(UBRK_CHARACTER,"root",NULL,0,&error);
+    if (U_SUCCESS(error)) ubrk_setUText(it,&source,&error);
+    bool ok=U_SUCCESS(error) && ubrk_isBoundary(it,end) && ubrk_isBoundary(it,start);
+    hb_script_t last=HB_SCRIPT_COMMON;
+    int32_t offset=start;
+    while (ok) {
+        XF_Cluster *cells=reserve(r->cells,&r->cell_capacity,r->cells_used+1,sizeof *cells);
+        if (!cells) { ok=false; break; }
+        r->cells=cells;
+        XF_Cluster *c=&cells[r->cells_used];
+        *c=(XF_Cluster){.byte=(uint32_t)offset,.script=script};
+        if (offset==end) break;
+        int32_t next=ubrk_next(it);
+        if (next<=offset || next>end) { ok=false; break; }
+        if (!script) {
+            c->script=last;
+            for (int32_t pos=offset;pos<next;) {
+                UChar32 cp;
+                U8_NEXT(line,pos,next,cp);
+                hb_script_t s=hb_unicode_script(hb_unicode_funcs_get_default(),(uint32_t)cp);
+                if (!neutral(s)) { c->script=last=s; break; }
+            }
+        }
+        ++r->cells_used;
+        offset=next;
+    }
+    if (!script && ok) {
+        last=HB_SCRIPT_COMMON;
+        for (size_t i=r->cells_used;i--;) {
+            if (neutral(r->cells[i].script)) r->cells[i].script=last;
+            else last=r->cells[i].script;
+        }
+    }
+    ubrk_close(it);
+    utext_close(&source);
+    return ok;
+}
+
+static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_Style *style) {
+    XF_Cluster *c=&r->cells[at];
+    int32_t begin=(int32_t)c->byte,end=(int32_t)c[1].byte;
+    uint32_t stack[32],*cp=stack;
+    size_t bytes=(size_t)(end-begin),n=0;
+    if (bytes>32 && (bytes>SIZE_MAX/sizeof *cp || !(cp=malloc(bytes*sizeof *cp)))) return false;
+    for (int32_t i=begin;i<end;) {
+        UChar32 value;
+        U8_NEXT(line,i,end,value);
+        cp[n++]=(uint32_t)value;
+    }
+    hb_segment_properties_t props={style->direction,c->script,style->language,NULL,NULL};
+    XF_Match best=XF_MATCH_MISSING;
+    bool ok=true;
+    for (size_t i=0;i<r->fonts->count;i++) {
+        XF_HB *hb=r->fonts->faces[i].hb;
+        hb_codepoint_t gid=0;
+        XF_Match match;
+        if (n==1 && hb_font_get_nominal_glyph(hb->font,cp[0],&gid) && gid)
+            match=XF_MATCH_FULL;
+        else if (n==1 && !u_hasBinaryProperty((UChar32)cp[0],UCHAR_DEFAULT_IGNORABLE_CODE_POINT))
+            match=XF_MATCH_MISSING;
+        else match=xf_hb_match32(hb->font,hb->buffer,cp,n,&props,style->features,style->count);
+        if (match==XF_MATCH_ERROR) { ok=false; break; }
+        if (match>best) { best=match; c->face=(uint32_t)i; }
+        if (best==XF_MATCH_FULL) break;
+    }
+    if (cp!=stack) free(cp);
+    if (best==XF_MATCH_BASE) c->flags=XF_BASE_ONLY;
+    return ok;
+}
+
+static size_t cell_at(const XF_GlyphRun *r, size_t from, size_t to, uint32_t byte) {
+    while (from+1<to) {
+        size_t m=from+(to-from)/2;
+        if (r->cells[m].byte<=byte) from=m;
+        else to=m;
+    }
+    return from;
+}
+
+static int64_t divide(int64_t span, size_t step, size_t parts) {
+    return span/(int64_t)parts*(int64_t)step +
+           span%(int64_t)parts*(int64_t)step/(int64_t)parts;
+}
+
+/* Fill all logical stops inside this shaped cluster in visual coordinates.
+ * Prefer GDEF ligature carets when they form an ordered, complete set. */
+static void set_stops(XF_GlyphRun *r, size_t a, size_t z, int64_t left, int64_t right,
+                      bool backward, hb_font_t *font, const XF_Position *p) {
+    size_t n=z-a;
+    unsigned size=0;
+    bool gdef=n>1 && font && right>left &&
+        hb_ot_layout_get_ligature_carets(font,HB_DIRECTION_LTR,p->id,0,&size,NULL)==n-1;
+    for (;;) {
+        int64_t last=left;
+        size_t step;
+        for (step=0;step<=n;step++) {
+            int64_t coord=left+divide(right-left,step,n);
+            if (gdef && step && step<n) {
+                hb_position_t x=0;
+                size=1;
+                hb_ot_layout_get_ligature_carets(font,HB_DIRECTION_LTR,p->id,
+                                                  (unsigned)step-1,&size,&x);
+                coord=left+p->offset_x+x;
+                if (size!=1 || coord<last || coord>right) break;
+            }
+            r->cells[backward?z-step:a+step].caret=last=coord;
+        }
+        if (step>n) break;
+        gdef=false;
+    }
+}
+
+static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
+                    size_t a, size_t z, const XF_Style *s) {
+    XF_Cluster *cells=r->cells;
+    XF_Cluster first=cells[a];
+    uint32_t start=first.byte, end=cells[z].byte;
+    XF_HB *hb=r->fonts->faces[first.face].hb;
+    hb_buffer_t *b=hb->buffer;
+    const bool back=HB_DIRECTION_IS_BACKWARD(s->direction);
+    const bool vertical=HB_DIRECTION_IS_VERTICAL(s->direction);
+    hb_buffer_reset(b);
+    hb_buffer_set_direction(b,s->direction);
+    hb_buffer_set_script(b,first.script);
+    hb_buffer_set_language(b,s->language?s->language:hb_language_from_string("und",-1));
+    hb_buffer_set_cluster_level(b,HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
+    hb_buffer_set_flags(b,(hb_buffer_flags_t)((!start?HB_BUFFER_FLAG_BOT:0) |
+                (end==(uint32_t)len?HB_BUFFER_FLAG_EOT:0) |
+                (s->editable?HB_BUFFER_FLAG_PRODUCE_UNSAFE_TO_CONCAT:0)));
+    hb_buffer_add_utf8(b,line,len,start,(int)(end-start));
+    if (!hb_shape_full(hb->font,b,s->features,s->count,NULL) ||
+        !hb_buffer_allocation_successful(b)) return false;
+
+    unsigned count;
+    const hb_glyph_info_t *info=hb_buffer_get_glyph_infos(b,&count);
+    const hb_glyph_position_t *pos=hb_buffer_get_glyph_positions(b,NULL);
+    XF_Metrics *m=&r->metrics;
+    if (!count || !info || !pos || count>INT_MAX-m->count) return false;
+    XF_Position *base=reserve(r->positions,&r->capacity,m->count+count,sizeof *base);
+    if (!base) return false;
+    r->positions=base;
+    XF_Position *dst=base+m->count;
+    m->count+=count;
+    FT_Size_Metrics fm=hb->face->size->metrics;
+    if (fm.ascender>m->ascent) m->ascent=(int32_t)fm.ascender;
+    if (fm.descender<m->descent) m->descent=(int32_t)fm.descender;
+    if (fm.height>m->line_height) m->line_height=(int32_t)fm.height;
+    for (unsigned i=0;i<count;i++) {
+        if (info[i].cluster<start || info[i].cluster>=end) return false;
+        size_t at=cell_at(r,a,z,info[i].cluster);
+        unsigned flags=hb_glyph_info_get_glyph_flags(info+i);
+        dst[i]=(XF_Position){.face=first.face,.id=info[i].codepoint,
+            .start=cells[at].byte, .flags=flags&(XF_UNSAFE_BREAK|XF_UNSAFE_CONCAT),
+            .advance_x=pos[i].x_advance,.advance_y=pos[i].y_advance,
+            .offset_x=pos[i].x_offset,.offset_y=pos[i].y_offset};
+    }
+    /* The following distinct logical cluster defines the half-open range,
+     * regardless of which direction HarfBuzz used for its output. */
+    uint32_t next=end;
+    for (unsigned j=0;j<count;j++) {
+        unsigned i=back?j:count-1-j;
+        dst[i].end=next;
+        if (j+1==count || dst[back?i+1:i-1].start!=dst[i].start) next=dst[i].start;
+    }
+    bool shared=false;
+    for (unsigned i=0;i<count;) {
+        size_t begin=cell_at(r,a,z,dst[i].start);
+        size_t stop=dst[i].end==end?z:cell_at(r,a,z,dst[i].end);
+        if (stop<=begin) return false;
+        int64_t left=vertical?-m->advance_y:m->advance_x;
+        unsigned j=i;
+        uint32_t state=0;
+        while (j<count && dst[j].start==dst[i].start) {
+            if (!dst[j].id) state|=XF_MISSING;
+            m->advance_x+=dst[j].advance_x;
+            m->advance_y+=dst[j].advance_y;
+            ++j;
+        }
+        for (size_t k=begin;k<stop;k++) state|=cells[k].flags;
+        if (state&XF_MISSING) ++m->missing;
+        if (state&XF_BASE_ONLY) ++m->degraded;
+        for (unsigned k=i;k<j;k++) dst[k].flags|=state;
+        set_stops(r,begin,stop,left,vertical?-m->advance_y:m->advance_x,back,
+                  !vertical && j==i+1 ? hb->font : NULL,&dst[i]);
+        if (begin>a && stop==begin+1 && cells[begin].caret==cells[stop].caret &&
+            (dst[i].flags&XF_UNSAFE_BREAK)) {
+            int32_t offset=(int32_t)cells[begin].byte;
+            UChar32 cp;
+            U8_NEXT(line,offset,len,cp);
+            if (u_isalpha(cp)) { cells[begin].flags|=XF_UNSAFE_BREAK; shared=true; }
+        }
+        i=j;
+    }
+    /* Naskh fonts can keep a zero-advance letter in a separate unsafe
+     * cluster inside lam-alef. Share the advance for caret stops only,
+     * without inventing width for format characters or changing glyphs. */
+    if (shared) for (size_t k=a+1;k<z;) {
+        if (!(cells[k].flags&XF_UNSAFE_BREAK)) { ++k; continue; }
+        size_t prev=k-1;
+        while (k<z && (cells[k].flags&XF_UNSAFE_BREAK)) ++k;
+        int64_t start=cells[prev].caret,span=cells[k].caret-start;
+        for (size_t j=prev+1;j<k;j++) cells[j].caret=start+divide(span,j-prev,k-prev);
+    }
+    return true;
+}
+
+static bool compatible(XF_Cluster a, XF_Cluster b) {
+    return a.face==b.face && a.script==b.script;
+}
+
+bool xf_run_shape(XF_GlyphRun *r, XF_FontSet *fonts, const char *line, size_t bytes,
+                  size_t start, size_t length, const XF_Style *style) {
+    if (!r) return false;
+    reset(r);
+    if (!fonts || !fonts->count || !line || bytes>INT_MAX || start>bytes ||
+        length>bytes-start || !style || !HB_DIRECTION_IS_VALID(style->direction) ||
+        (style->count && !style->features)) return false;
+    for (unsigned i=0;i<style->count;i++)
+        if (style->features[i].start!=0 || style->features[i].end!=HB_FEATURE_GLOBAL_END)
+            return false;
+    int32_t len=(int32_t)bytes;
+    for (int32_t i=0;i<len;) {
+        UChar32 cp;
+        U8_NEXT(line,i,len,cp);
+        if (cp<0) return false;
+    }
+    r->fonts=fonts;
+    if (!split(r,line,len,(int32_t)start,(int32_t)(start+length),style->script)) goto fail;
+    for (size_t i=0;i<r->cells_used;i++)
+        if (!choose_face(r,i,line,style)) goto fail;
+    if (HB_DIRECTION_IS_BACKWARD(style->direction)) {
+        for (size_t z=r->cells_used;z;) {
+            size_t a=z-1;
+            while (a && compatible(r->cells[a-1],r->cells[a])) --a;
+            if (!segment(r,line,len,a,z,style)) goto fail;
+            z=a;
+        }
+    } else {
+        for (size_t a=0;a<r->cells_used;) {
+            size_t z=a+1;
+            while (z<r->cells_used && compatible(r->cells[a],r->cells[z])) ++z;
+            if (!segment(r,line,len,a,z,style)) goto fail;
+            a=z;
+        }
+    }
+    r->ready=true;
+    return true;
+fail:
+    reset(r);
+    return false;
+}
+
+XF_Metrics xf_run_metrics(const XF_GlyphRun *r) { return r?r->metrics:(XF_Metrics){0}; }
+const XF_Position *xf_run_at(const XF_GlyphRun *r, size_t i) {
+    return r && i<r->metrics.count ? r->positions+i : NULL;
+}
+bool xf_run_raster(const XF_GlyphRun *r, size_t i, XF_Glyph *g) {
+    const XF_Position *p=xf_run_at(r,i);
+    if (!p || !g || !xf_hb_raster(r->fonts->faces[p->face].hb,p->id,g)) return false;
+    g->cluster=p->start;
+    g->advance=p->advance_x;
+    g->offset_x=p->offset_x;
+    g->offset_y=p->offset_y;
+    return true;
+}
+bool xf_run_caret(const XF_GlyphRun *r, uint32_t byte, int64_t *pos) {
+    if (!r || !r->ready || !pos) return false;
+    const XF_Cluster *c=r->cells+cell_at(r,0,r->cells_used+1,byte);
+    if (c->byte!=byte) return false;
+    *pos=c->caret;
+    return true;
+}
+bool xf_run_hit(const XF_GlyphRun *r, int64_t pos, uint32_t *byte) {
+    if (!r || !r->ready || !byte) return false;
+    uint64_t best=UINT64_MAX;
+    for (size_t i=0;i<=r->cells_used;i++) {
+        int64_t x=r->cells[i].caret;
+        uint64_t dist=x>pos?(uint64_t)x-(uint64_t)pos:(uint64_t)pos-(uint64_t)x;
+        if (!i || dist<best) { *byte=r->cells[i].byte; best=dist; }
+    }
+    return true;
+}

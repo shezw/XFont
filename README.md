@@ -1,12 +1,13 @@
 # XFont
 
-XFont 给 CX 和 C 程序提供水平文字的字形编号、UTF-8 字节簇、26.6 定点位置和 A8 遮罩。可以直接交给 [Roman](https://github.com/shezw/roman) 合成。每个输入段使用一种字体、字号、文字系统和方向。断行、段落双向排序、字体回退与换色由上层控制。
+XFont 给 CX 和 C 程序提供字形编号、UTF-8 原文范围、26.6 定点位置和按需生成的位图。可以交给 [Roman](https://github.com/shezw/roman) 合成。宿主负责断行和段落双向排序，按需选择预排版、单字体实时塑形或带回退的动态排版。
 
 | 场景 | 入口 | 运行时成本 |
 |---|---|---|
 | 固定文案 | `XFont.lookup` | 在只读包中二分查找整段 UTF-8，零堆分配 |
 | 数字仪表、时钟 | `XFont.cells` | 调用方提供字形数组，逐个使用独立的可打印 ASCII 字符 |
 | 输入框、动态曲名 | `XLiveFont.shape` | 使用 HarfBuzz 和 FreeType，复用一个塑形缓冲区 |
+| 混合字体、编辑、竖排 | [`XGlyphRun.shape`](examples/browser.cx) | 按字素选字体，测量和定位共享结果，取位图时才栅格化 |
 
 ## Aster
 
@@ -52,6 +53,31 @@ fn inspect_live(const char* path, str title) {
 
 实时模式链接 `xfont_hb` 及其依赖。每个实例独占一个字体和当前段，成功打开后只关闭一次。C 调用方可通过 [xfont_hb.h](c/xfont_hb.h) 提供已有 FT_Face、显式方向、文字系统、语言和 OpenType 特性。字号在实例生命期内固定。
 
+## 动态排版
+
+独立使用时链接 `xfont_browser`，见 [CX 接口](src/xfont/browser.cx) 和 [C 接口](c/xfont_browser.h)。该目标使用 ICU 分段。Aster 适配复用宿主的分段实现，无需再链接此目标。
+
+```cx
+import xfont.browser;
+
+fn inspect_line(const char* latin, const char* cjk) {
+    XFontSet fonts;
+    assert(fonts.open(), "font set");
+    defer fonts.close();
+    assert(fonts.add(latin,32) && fonts.add(cjk,32), "font files");
+    XGlyphRun run;
+    assert(run.open(), "run");
+    defer run.close();
+    assert(run.shape(fonts,"office中文",language: "zh-Hans"), "shape");
+    XPosition p;
+    assert(run.position(0,p), "first position");
+}
+```
+
+一个 `XFontSet` 可供多份结果顺序使用。每次 `shape` 或 `range` 替换当前结果，失败清空。绘制前保持字体集合存活。按视觉顺序读取的 `start` 和 `end` 是整行 UTF-8 字节范围，右端不包含在内。遇到缺字，`missing` 和 `degraded` 分别给出无字形和只能显示基本形式的簇数。传入 `features: "kern=0,liga=0"` 可控制整段特性。混排方向由宿主分段，再用 `range` 指定整行中的范围。可选 `ltr`、`rtl`、`ttb`、`btt`。竖排提供字形位移，行列布局和旋转由宿主决定。
+
+`caret` 和 `hit` 使用沿行向右或向下递增的 26.6 坐标。连字优先读取 GDEF 光标位置，没有可用数据时在字素间均分。字形位置保留 HarfBuzz 的 Y 轴向上约定。`glyph` 返回的遮罩借用字体槽，下一次使用同一字体前应完成合成。
+
 ## 构建
 
 默认 CMake 目标 `xfont` 仅生成无堆 CX 读取器及其 [C 接口](c/xfont.h)。开发树使用同级 cxc 和 cxc0，独立使用时通过 `XFONT_CXC` 和 `XFONT_RUNTIME` 指定宿主编译器及包含 cx_runtime.h 的目录。
@@ -65,6 +91,13 @@ cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Release -DXFONT_TOOLS=ON
 cmake --build build/host
 build/host/xfont-pack NotoSans-Regular.ttf 24 examples/labels.txt build/ui.xfp en '0123456789:.'
 build/host/xfont-live NotoSans-Regular.ttf 'office'
+
+# 浏览器目标另需 ICU。测试用的合成字体由 fontTools 生成。
+cmake -S . -B build/unicode -DXFONT_BROWSER=ON -DXFONT_TOOLS=ON
+cmake --build build/unicode
+python3 tests/make_fonts.py build/fixtures
+build/unicode/xfont-browser-check "$FONTS" build/fixtures
+build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf"
 ```
 
 打包器输入为 UTF-8，每行一段，保留空格，忽略空行、合并重复段。最后两个参数为可选语言和独立字符。单包对应一个 face 的默认实例和一个整数像素字号。仅支持可栅格化的灰度轮廓字形，遇缺字或超限会拒绝打包。固定包保存 HarfBuzz 结果和去重后的遮罩，设备无需链接这两个宿主依赖。长文、大字集或许多字号需实测总资源成本。

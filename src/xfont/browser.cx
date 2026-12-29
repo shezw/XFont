@@ -1,0 +1,149 @@
+// XFont | X F O N T | 2026-12-29
+// @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com
+// Link xfont_browser. One font set can back multiple independently reusable runs.
+import xfont;
+
+extern "C" fn xf_cx_set() -> void*?;
+extern "C" fn xf_cx_set_close(void* set);
+extern "C" fn xf_cx_add(void* set, const char* path, u32 px) -> bool;
+extern "C" fn xf_cx_run() -> void*?;
+extern "C" fn xf_cx_run_close(void* run);
+extern "C" fn xf_cx_shape(void* run, void* fonts, const u8* line, usize len,
+    usize start, usize bytes, const u8* dir, usize dir_len, const u8* lang, usize lang_len,
+    const u8* script, usize script_len, const u8* features, usize n, bool editable,
+    usize* count, usize* missing, usize* degraded, i64* dx, i64* dy,
+    i32* ascent, i32* descent, i32* height) -> bool;
+extern "C" fn xf_cx_position(void* run, usize index, u32* face, u32* id, u32* start,
+    u32* end, u32* flags, i32* dx, i32* dy, i32* ox, i32* oy) -> bool;
+extern "C" fn xf_cx_caret(void* run, u32 byte, i64* position) -> bool;
+extern "C" fn xf_cx_hit(void* run, i64 position, u32* byte) -> bool;
+extern "C" fn xf_cx_mask(void* run, usize index, i32* left, i32* top,
+    usize* width, usize* height) -> const u8*?;
+
+pub struct XFontSet {
+    ro void*? handle;
+
+    fn open() -> bool {
+        if self.handle != null { return false; }
+        self.handle = xf_cx_set();
+        return self.handle != null;
+    }
+
+    fn add(const char* path, u32 px) -> bool {
+        if let ctx = self.handle { return xf_cx_add(ctx,path,px); }
+        return false;
+    }
+
+    fn close() {
+        if let ctx = self.handle { xf_cx_set_close(ctx); }
+        self.handle = null;
+    }
+}
+
+pub struct XPosition {
+    u32 face;
+    u32 id;
+    u32 start;        // inclusive UTF-8 byte
+    u32 end;          // exclusive UTF-8 byte
+    u32 flags;        // unsafe break 1, unsafe concat 2, missing 4, base only 8
+    i32 advance_x;
+    i32 advance_y;
+    i32 offset_x;
+    i32 offset_y;
+}
+
+pub struct XGlyphRun {
+    priv void*? handle;
+    priv bool ready;
+    ro usize count;
+    ro usize missing;
+    ro usize degraded;
+    ro i64 advance_x;
+    ro i64 advance_y;
+    ro i32 ascent;
+    ro i32 descent;
+    ro i32 line_height;
+
+    fn open() -> bool {
+        if self.handle != null { return false; }
+        self.handle = xf_cx_run();
+        return self.handle != null;
+    }
+
+    priv fn clear() {
+        self.ready = false;
+        self.count = 0;
+        self.missing = 0;
+        self.degraded = 0;
+        self.advance_x = 0;
+        self.advance_y = 0;
+        self.ascent = 0;
+        self.descent = 0;
+        self.line_height = 0;
+    }
+
+    fn close() {
+        if let ctx = self.handle { xf_cx_run_close(ctx); }
+        self.handle = null;
+        self.clear();
+    }
+
+    fn shape(XFontSet fonts, str text, str direction = "ltr", str language = "und",
+             str script = "", str features = "", bool editable = false) -> bool {
+        return self.range(fonts,text,0,text.len,direction,language,script,features,editable);
+    }
+
+    fn range(XFontSet fonts, str line, usize start, usize bytes, str direction = "ltr",
+             str language = "und", str script = "", str features = "", bool editable = false) -> bool {
+        self.clear();
+        if let ctx = self.handle {
+            if let faces = fonts.handle {
+                self.ready = xf_cx_shape(ctx,faces,line.ptr,line.len,start,bytes,
+                    direction.ptr,direction.len,language.ptr,language.len,script.ptr,script.len,
+                    features.ptr,features.len,editable,&self.count,&self.missing,&self.degraded,
+                    &self.advance_x,&self.advance_y,&self.ascent,&self.descent,&self.line_height);
+            }
+        }
+        return self.ready;
+    }
+
+    fn position(usize index, XPosition p) -> bool {
+        if index >= self.count { return false; }
+        if let ctx = self.handle {
+            return xf_cx_position(ctx,index,&p.face,&p.id,&p.start,&p.end,&p.flags,
+                                  &p.advance_x,&p.advance_y,&p.offset_x,&p.offset_y);
+        }
+        return false;
+    }
+
+    fn caret(u32 byte, i64* coordinate) -> bool {
+        if !self.ready { return false; }
+        if let ctx = self.handle { return xf_cx_caret(ctx,byte,coordinate); }
+        return false;
+    }
+
+    fn hit(i64 coordinate, u32* byte) -> bool {
+        if !self.ready { return false; }
+        if let ctx = self.handle { return xf_cx_hit(ctx,coordinate,byte); }
+        return false;
+    }
+
+    // Borrowed A8 pixels. Consume before the next use of this face.
+    fn glyph(usize index, XGlyph g) -> bool {
+        XPosition p;
+        if !self.position(index,p) { return false; }
+        if let ctx = self.handle {
+            let result = xf_cx_mask(ctx,index,&g.left,&g.top,&g.width,&g.height);
+            if let pixels = result {
+                g.id = p.id;
+                g.cluster = p.start;
+                g.advance = p.advance_x;
+                g.offset_x = p.offset_x;
+                g.offset_y = p.offset_y;
+                g.mask = slice_from(pixels,g.width*g.height);
+                return true;
+            }
+        }
+        return false;
+    }
+}
