@@ -36,6 +36,20 @@ build/web/xfont-cache-check build/web/runtime/text-fixtures/app
 python3 integration/aster/cache_compare.py build/before build/after
 ```
 
+### Web 字体的内存
+
+内存中的 WOFF 和 WOFF2 输入只借用到注册结束。FreeType 生成独立 SFNT 流后，Aster 立即放弃压缩输入。普通 TTF、OTF 内存注册保留自有副本，路径和宿主流仍可按页读取。
+
+`AsterViewConfig.font_download_bytes` 控制传输大小，`font_sfnt_bytes` 控制每份解码后字体，默认 64 MiB。显式注册可用 `AsterFontOptions.max_sfnt_bytes`，零值沿用实例预算。遇到超限文件，注册返回 `ASTER_DENIED`，网页继续尝试下一个来源。容器头检查与解码后检查不能替代完整的字体净化或进程隔离，解压工作区仍消耗实例内存。
+
+在 macOS arm64、Aster FreeType 2.15、相同分配器和同一份 214,612 字节的 Noto Sans WOFF2 上运行 [source_test.c](source_test.c)，打开峰值增量由 2,272,496 降至 1,843,420 字节，常驻增量由 795,282 降至 580,630 字节。统计范围为注册过程，不计调用方原始字节和首次绘制。此处 fontTools 4.68 使用 Brotli 质量 7，其他编码设置会改变输入大小。
+
+```sh
+python3 tests/make_fonts.py build/fixtures --latin build/web/runtime/text-fixtures/app/NotoSans-Regular.ttf
+cmake --build build/web --target xfont-source-check
+build/web/xfont-source-check build/fixtures/latin.woff2
+```
+
 ## 构建
 
 在 XFont 目录执行。提前准备好 Aster 依赖、XJS 的同版本 libxjs.a、Python 3、`hb-subset` 和 `hb-shape`。安装 FFmpeg 后还会导出 PNG。变量 `ASTER`、`XJS`、`ROMAN`、`SAMPLES` 分别指向四个项目的根目录，使用绝对路径。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。

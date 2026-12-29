@@ -16,7 +16,26 @@
  } AsterTextStyle;
  typedef enum { ASTER_TEXT_SPAN,ASTER_TEXT_INLINE_START,ASTER_TEXT_INLINE_END } AsterTextSpanKind;
  typedef struct {
-@@ -115,6 +117,9 @@
+@@ -80,6 +82,7 @@
+     bool fallback; /* Eligible for implicit fallback, beyond explicit style.fonts. */
+     const AsterFontRange *ranges; /* Copied; zero ranges means all Unicode. */
+     size_t range_count; /* At most 256 ranges, normalized on registration. */
++    size_t max_sfnt_bytes; /* Zero uses the owner limit. Policy rejection returns ASTER_DENIED. */
+ } AsterFontOptions;
+ /* Host-supplied external font stream (OS system fonts, ROM/flash XIP, or mmap).
+  * Kernel stays OS-agnostic and streams pages through AsterText's shared LRU
+@@ -94,8 +97,8 @@
+     AsterStatus (*read)(void *context,uint64_t offset,void *buffer,size_t count,size_t *got);
+     void (*close)(void *context); /* Optional. */
+ } AsterFontStream;
+-/* NULL options preserve the ordinary implicit-fallback behavior. Memory input
+- * is copied into the instance budget; caller bytes are borrowed for this call. */
++/* NULL options preserve the ordinary implicit-fallback behavior. Caller bytes
++ * are borrowed during registration. The face owns a copy or decoded stream. */
+ AsterStatus aster_text_add_font_source(AsterText *,const char *path,const AsterFontOptions *,uint32_t *font_id);
+ AsterStatus aster_text_add_font_memory(AsterText *,const void *,size_t,const AsterFontOptions *,uint32_t *font_id);
+ AsterStatus aster_text_add_font_stream(AsterText *,const AsterFontStream *,const AsterFontOptions *,uint32_t *font_id);
+@@ -115,6 +118,9 @@
   * Malformed UTF-8 has the same replacement behavior as text layout. Font I/O
   * and allocator failures are errors, never silently reported as missing glyphs. */
  AsterStatus aster_text_font_covers_text(AsterText *,uint32_t font_id,const char *utf8,size_t,bool *out);
@@ -26,7 +45,7 @@
  AsterStatus aster_text_font_metrics(AsterText *text,uint32_t font_id,float size,AsterFontMetrics *out);
  AsterStatus aster_text_layout(AsterText *text, const char *utf8, size_t length,
                                const AsterTextStyle *style, AsterTextLayout **out);
-@@ -182,6 +187,17 @@
+@@ -182,6 +188,17 @@
   * bounds/invalid inputs return true, so callers retain the ordinary paint path. */
  bool aster_text_span_may_intersect(const AsterTextLayout *,uint32_t span,AsterRect clip);
  void aster_text_trim_cache(AsterText *text);
@@ -44,6 +63,16 @@
  #ifdef __cplusplus
  }
  #endif
+--- a/include/aster/view.h
++++ b/include/aster/view.h
+@@ -90,6 +90,7 @@
+      * to attach OS system fonts, flash/ROM fonts, or leave NULL. */
+     AsterStatus (*register_host_fonts)(void *context,AsterView *view);
+     void *host_fonts_context;
++    size_t font_sfnt_bytes; /* Per web font after decoding. Zero defaults to 64 MiB. */
+ } AsterViewConfig;
+ typedef struct {
+     size_t live_bytes,peak_bytes;
 --- a/src/css/block_serialize.c
 +++ b/src/css/block_serialize.c
 @@ -144,6 +144,16 @@
@@ -178,17 +207,18 @@
      ,CSS_GRAMMAR_SVG_PAINT,CSS_GRAMMAR_SVG_LENGTH,CSS_GRAMMAR_SVG_REFERENCE
 --- a/src/text/font.c
 +++ b/src/text/font.c
-@@ -2,6 +2,9 @@
+@@ -2,6 +2,10 @@
   * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
  #include "text_internal.h"
  #include "layout_cache.h"
 +#ifdef ASTER_XFONT_RUNTIME
 +#include "xfont_match.h"
++#include "xfont_source.h"
 +#endif
  #include <limits.h>
  #if MCU_OPTIMIZE
  #include FT_ADVANCES_H
-@@ -80,12 +83,16 @@
+@@ -80,12 +84,16 @@
      if(!t)return;
      if(tier<ASTER_FONT_CACHE_DEFAULT || tier>ASTER_FONT_CACHE_HIGH)tier=ASTER_FONT_CACHE_DEFAULT;
      t->stream_tier=tier;
@@ -209,7 +239,7 @@
      memset(pool,0,cap*sizeof(*pool));
      t->stream_pool=pool;
      t->stream_capacity=cap;
-@@ -95,6 +102,7 @@
+@@ -95,6 +103,7 @@
      }
      t->stream_first=&pool[0];
      t->stream_last=&pool[cap-1];
@@ -217,7 +247,79 @@
  }
  AsterStatus aster_text_parse_font_cache_tier(const char *name,AsterFontCacheTier *out)
  {
-@@ -456,6 +464,34 @@
+@@ -326,7 +335,32 @@
+         if(status==ASTER_OK){size=aster_resource_size(f->resource);
+             if(size>ULONG_MAX || !size)status=ASTER_CORRUPT;
+             else {f->file_size=size;status=aster_resource_seek(f->resource,size-1);}}
+-    }else if(status==ASTER_OK){
++    }
++#ifdef ASTER_XFONT_RUNTIME
++    bool compressed=false;
++    size_t max_sfnt=config?config->max_sfnt_bytes:0;
++    if(status==ASTER_OK && (bytes || max_sfnt)){
++        uint8_t head[48];
++        size_t n=size<sizeof head?(size_t)size:sizeof head;
++        XF_SourceInfo info;
++        if(!bytes){
++            size_t got=0;
++            status=font_backend_read(f,0,head,n,&got);
++            if(status==ASTER_OK && got!=n)status=ASTER_CORRUPT;
++        }
++        if(status==ASTER_OK){
++            XF_SourceStatus check=xf_font_header(bytes?bytes:head,n,size,max_sfnt,&info);
++            if(check==XF_SOURCE_LIMIT)status=ASTER_DENIED;
++            else if(check==XF_SOURCE_UNSUPPORTED)status=ASTER_UNSUPPORTED;
++            else if(check!=XF_SOURCE_OK)status=ASTER_CORRUPT;
++            else compressed=info.container==XF_WOFF || info.container==XF_WOFF2;
++        }
++    }
++    if(status==ASTER_OK && bytes && compressed && length>LONG_MAX)status=ASTER_LIMIT;
++    if(status==ASTER_OK && bytes && !compressed){
++#else
++    if(status==ASTER_OK && bytes){
++#endif
+         f->memory=aster_allocate(t->owner,length);
+         if(!f->memory)status=ASTER_NOMEM;
+         else {memcpy(f->memory,bytes,length);f->memory_size=length;}
+@@ -335,14 +369,32 @@
+     if(status==ASTER_OK){
+         f->stream=(FT_StreamRec){.size=(unsigned long)size,.descriptor={.pointer=f},.read=font_read};
+         FT_Open_Args args={.flags=FT_OPEN_STREAM,.stream=&f->stream};
+-        FT_Error error=FT_Open_Face(t->library,&args,face_index,&f->face);
++        FT_Error error;
++#ifdef ASTER_XFONT_RUNTIME
++        if(bytes && compressed){
++            /* The WOFF decoders replace their input with an independent SFNT.
++             * Fail registration if the active decoder ever retains our bytes. */
++            error=FT_New_Memory_Face(t->library,bytes,(FT_Long)length,face_index,&f->face);
++            if(!error){
++                FT_Stream stream=f->face->stream;
++                if(!stream || !stream->base || stream->read ||
++                   (uintptr_t)stream->base-(uintptr_t)bytes<length)
++                    error=FT_Err_Invalid_Stream_Operation;
++            }
++        }else
++#endif
++            error=FT_Open_Face(t->library,&args,face_index,&f->face);
++#ifdef ASTER_XFONT_RUNTIME
++        if(!error && max_sfnt && f->face->stream && f->face->stream->size>max_sfnt)
++            status=ASTER_DENIED;
++#endif
+         if(!error)error=FT_Select_Charmap(f->face,FT_ENCODING_UNICODE);
+ #if !MCU_OPTIMIZE
+-        if(!error)status=aster_font_rebuild(t,f);
+-#endif
+-        if(error || status!=ASTER_OK || t->scope.failed)
++        if(!error && status==ASTER_OK)status=aster_font_rebuild(t,f);
++#endif
++        if(error || t->scope.failed)
+             status=t->scope.failed || status==ASTER_NOMEM?ASTER_NOMEM:f->io_status!=ASTER_OK?f->io_status:ASTER_CORRUPT;
+-        else {
++        if(status==ASTER_OK){
+             if(host_stream)f->host_stream.close=host_stream->close;
+             text_layout_cache_clear(t);++t->font_count;if(id)*id=f->id;
+         }
+@@ -456,6 +508,34 @@
      return hb_unicode_general_category(hb_unicode_funcs_get_default(),cp)==HB_UNICODE_GENERAL_CATEGORY_FORMAT;
  #endif
  }
@@ -690,3 +792,61 @@
      style->nowrap=true;style->pixel_metrics=true;return status;
  }
  static AsterStatus label(AsterNode *n,HtmlBuffer *text)
+--- a/src/view/view.c
++++ b/src/view/view.c
+@@ -359,7 +359,7 @@
+     if(status==ASTER_OK)svg_canvas_install(v->graphics);
+ #endif
+     if (status==ASTER_OK) status=css_document_style_acquire(document,&v->styles);
+-    if (status==ASTER_OK) status=view_web_fonts_create(v,config->font_download_bytes,&v->web_fonts);
++    if (status==ASTER_OK) status=view_web_fonts_create(v,config,&v->web_fonts);
+     if (a->closed) status=ASTER_CLOSED;
+     if(status==ASTER_OK){document->view_fonts_changed=fonts_changed;document->view_font_request=view_font_request;document->view_font_match=view_font_match;document->view_layout_pending=layout_pending;document->view_intersection=view_intersection;document->view_image_position=view_image_position;document->view_resize_box=resize_box;document->view_pixel_ratio=ratio;document->view_canvas_text=view_canvas_text;document->view_fragment=view_fragment;}
+ #if SVG_ENABLE
+--- a/src/view/web_fonts.c
++++ b/src/view/web_fonts.c
+@@ -25,7 +25,7 @@
+     AsterView *view;
+     WebFont *first;
+     uint64_t generation,retry,revision,now,display_timer,display_due,pass_id;
+-    size_t count,active_downloads,download_limit,unloaded_local;
++    size_t count,active_downloads,download_limit,unloaded_local,sfnt_limit;
+     uint32_t order;
+     bool in_style,allow_local_demand,needs_rebuild;
+ };
+@@ -154,7 +154,8 @@
+     Aster *a=f->set->view->owner;AsterFontRange *ranges=NULL;
+     if(f->object->face.range_count){ranges=aster_allocate(a,f->object->face.range_count*sizeof(*ranges));if(!ranges)return ASTER_NOMEM;
+         for(size_t i=0;i<f->object->face.range_count;++i)ranges[i]=(AsterFontRange){f->object->face.ranges[i].first,f->object->face.ranges[i].last};}
+-    AsterFontOptions options={.ranges=ranges,.range_count=f->object->face.range_count,.fallback=false};
++    AsterFontOptions options={.ranges=ranges,.range_count=f->object->face.range_count,.fallback=false,
++                              .max_sfnt_bytes=f->set->sfnt_limit};
+     AsterStatus status=path?aster_text_add_font_source(f->set->view->text,path,&options,&f->id):
+         aster_text_add_font_memory(f->set->view->text,bytes,length,&options,&f->id);
+     aster_free(a,ranges);
+@@ -403,10 +404,12 @@
+     }
+     aster_free(v->owner,c.entries);view_font_families_release(families);view_font_families_clear(&cache);css_computed_destroy(style);return status;
+ }
+-AsterStatus view_web_fonts_create(AsterView *v,size_t limit,ViewWebFonts **out)
++AsterStatus view_web_fonts_create(AsterView *v,const AsterViewConfig *config,ViewWebFonts **out)
+ {
+     ViewWebFonts *s=aster_allocate(v->owner,sizeof(*s));if(!s)return ASTER_NOMEM;
+-    *s=(ViewWebFonts){.view=v,.download_limit=limit?limit:2u*1024u*1024u};*out=s;
++    *s=(ViewWebFonts){.view=v,
++        .download_limit=config->font_download_bytes?config->font_download_bytes:2u*1024u*1024u,
++        .sfnt_limit=config->font_sfnt_bytes?config->font_sfnt_bytes:64u*1024u*1024u};*out=s;
+     return ASTER_OK;
+ }
+ static bool has_pending(void *context,AsterStringView folded)
+--- a/src/view/web_fonts.h
++++ b/src/view/web_fonts.h
+@@ -5,7 +5,7 @@
+ #include "aster/view.h"
+ #include "font_registry.h"
+ typedef struct ViewWebFonts ViewWebFonts;
+-AsterStatus view_web_fonts_create(AsterView *,size_t download_limit,ViewWebFonts **);
++AsterStatus view_web_fonts_create(AsterView *,const AsterViewConfig *,ViewWebFonts **);
+ /* Call after clearing old layouts, before computing new styles. */
+ AsterStatus view_web_fonts_sync(ViewWebFonts *);
+ void view_web_fonts_begin_pass(ViewWebFonts *,bool allow_local_demand);

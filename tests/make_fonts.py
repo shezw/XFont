@@ -8,6 +8,7 @@ from pathlib import Path
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTFont
 
 
 def box(x, y, width, height):
@@ -61,7 +62,13 @@ def make(path, full):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    directory = parser.parse_args().directory
+    parser.add_argument("--latin", type=Path, help="Also compress a Noto Sans TTF with Brotli")
+    args = parser.parse_args()
+    directory = args.directory
     directory.mkdir(parents=True, exist_ok=True)
     make(directory/"base.ttf", False)
     make(directory/"full.ttf", True)
+    if args.latin:
+        with TTFont(args.latin, recalcTimestamp=False) as font:
+            font.flavor = "woff2"
+            font.save(directory/"latin.woff2")

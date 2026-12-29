@@ -36,7 +36,7 @@ endif()
 
 if(XFONT_BROWSER)
   find_package(ICU REQUIRED COMPONENTS uc i18n)
-  add_library(xfont_browser STATIC c/browser.c c/browser_cx.c)
+  add_library(xfont_browser STATIC c/browser.c c/browser_cx.c c/source.c)
   target_compile_features(xfont_browser PUBLIC c_std_11)
   target_link_libraries(xfont_browser PUBLIC xfont_hb PRIVATE ICU::uc ICU::i18n)
   set_target_properties(xfont_browser PROPERTIES POSITION_INDEPENDENT_CODE ON)
