@@ -1,6 +1,7 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "svg_render.h"
+#include "svg_index.h"
 #include <cairo.h>
 #include <librsvg/rsvg.h>
 #include <limits.h>
@@ -10,11 +11,17 @@
 #include <string.h>
 #include <zlib.h>
 
-enum { MAX_DOC=16*1024*1024 };
-struct XF_SvgDoc {
+enum { MAX_DOC=16*1024*1024, MAX_LAYERS=16, LAYER_BYTES=128*1024 };
+typedef struct {
     RsvgHandle *svg;
-    unsigned em;
-    uint32_t rgb;
+    uint32_t rgb, glyph;
+    unsigned bytes;
+} Layer;
+struct XF_SvgDoc {
+    XF_SvgIndex *index;
+    uint8_t *unpacked;
+    unsigned em, count, bytes;
+    Layer layers[MAX_LAYERS];
 };
 
 /* Check both lengths before parsing. Only one complete gzip member is
@@ -67,20 +74,53 @@ static RsvgHandle *framed(const uint8_t *data, unsigned len, unsigned em) {
     return svg;
 }
 
+/* Cache a short run of layers from the same source. Weigh by serialized
+ * bytes, not pixel area. A single large layer evicts all other layers. */
+static Layer *select_layer(XF_SvgDoc *doc, const char *name, uint32_t id) {
+    Layer *layers=doc->layers;
+    if (!doc->index) return layers;
+    for (unsigned i=0;i<doc->count;++i) {
+        if (layers[i].glyph!=id) continue;
+        Layer hit=layers[i];
+        memmove(layers+1,layers,i*sizeof *layers);
+        layers[0]=hit;
+        return layers;
+    }
+    GBytes *subset=xf_svg_layer(doc->index,name);
+    if (!subset) return NULL;
+    gsize len;
+    const uint8_t *data=g_bytes_get_data(subset,&len);
+    while (doc->count && (doc->count>=MAX_LAYERS || doc->bytes+len>LAYER_BYTES)) {
+        Layer *old=layers+--doc->count;
+        g_object_unref(old->svg);
+        doc->bytes-=old->bytes;
+    }
+    RsvgHandle *svg=framed(data,(unsigned)len,doc->em);
+    g_bytes_unref(subset);
+    if (!svg) return NULL;
+    memmove(layers+1,layers,doc->count*sizeof *layers);
+    layers[0]=(Layer){svg,UINT32_MAX,id,(unsigned)len};
+    doc->count++;
+    doc->bytes+=(unsigned)len;
+    return layers;
+}
+
 int xf_svg_render(XF_SvgDoc *doc, uint32_t id, int32_t size26, uint32_t rgb,
                   XF_SvgTarget target, void *user) {
     if (!doc || !target || size26<=0) return XF_SVG_SKIP;
     unsigned em=doc->em;
-    RsvgHandle *svg=doc->svg;
     char layer[24];
     snprintf(layer,sizeof layer,"#glyph%u",(unsigned)id);
+    Layer *entry=select_layer(doc,layer+1,id);
+    if (!entry) return XF_SVG_SKIP;
+    RsvgHandle *svg=entry->svg;
     if (!rsvg_handle_has_sub(svg,layer)) return XF_SVG_SKIP;
     rgb&=0xffffff;
-    if (doc->rgb!=rgb) {
+    if (entry->rgb!=rgb) {
         char css[96];
         int n=snprintf(css,sizeof css,":root>svg>svg{color:#%06x;overflow:visible!important}",(unsigned)rgb);
         if (!rsvg_handle_set_stylesheet(svg,(const uint8_t *)css,n,NULL)) return XF_SVG_SKIP;
-        doc->rgb=rgb;
+        entry->rgb=rgb;
     }
     /* SVG coordinates start at the text baseline, with y increasing down.
      * Measure and render the same layer, retaining its ancestors' transforms. */
@@ -134,17 +174,27 @@ int xf_svg_open(const uint8_t *data, unsigned len, unsigned em, XF_SvgDoc **out)
         data=unpacked;
     }
     /* No base URI. Do not pass nested gzip data to librsvg's decoder. */
-    RsvgHandle *svg=(data[0]==0x1f && data[1]==0x8b)?NULL:framed(data,len,em);
-    free(unpacked);
-    if (!svg) return XF_SVG_SKIP;
-    *out=malloc(sizeof **out);
-    if (!*out) { g_object_unref(svg); return XF_SVG_NOMEM; }
-    **out=(XF_SvgDoc){svg,em,UINT32_MAX};
+    if (data[0]==0x1f && data[1]==0x8b) { free(unpacked); return XF_SVG_SKIP; }
+    XF_SvgDoc *doc=calloc(1,sizeof *doc);
+    if (!doc) { free(unpacked); return XF_SVG_NOMEM; }
+    doc->em=em;
+    doc->index=xf_svg_index(data,len);
+    if (doc->index) doc->unpacked=unpacked;
+    else {
+        RsvgHandle *svg=framed(data,len,em);
+        free(unpacked);
+        if (!svg) { free(doc); return XF_SVG_SKIP; }
+        doc->layers[0]=(Layer){.svg=svg,.rgb=UINT32_MAX};
+        doc->count=1;
+    }
+    *out=doc;
     return XF_SVG_OK;
 }
 
 void xf_svg_close(XF_SvgDoc *doc) {
     if (!doc) return;
-    g_object_unref(doc->svg);
+    for (unsigned i=0;i<doc->count;++i) g_object_unref(doc->layers[i].svg);
+    xf_svg_index_free(doc->index);
+    free(doc->unpacked);
     free(doc);
 }

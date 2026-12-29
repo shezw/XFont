@@ -63,6 +63,7 @@ for config in host san; do
             "$out/xfont-color-check" "$fixtures" --noto-colr "$XFONT_TEST_COLRV1"
         fi
         if [[ $otsvg == ON ]]; then
+            "$out/xfont-svg-check"
             "$out/xfont-color-check" "$fixtures" --svg "$XFONT_TEST_OTSVG"
         fi
         if [[ $colrv1 == OFF && $otsvg == OFF ]]; then
