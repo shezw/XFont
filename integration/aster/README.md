@@ -15,6 +15,12 @@ export ASTER="$PWD/build/aster-browser"
 
 浏览器版本将 `font-kerning`、`font-feature-settings` 和 `font-variant-ligatures/caps/numeric/east-asian/position` 对应的长属性传给同一次 HarfBuzz 塑形。每个显式列表最多 32 项，靠后的显式设置覆盖高层选项和同名项。不使用这些属性时无需为每个 CSS 节点分配额外的选项表。布局缓存比较设置内容，短文本和固有宽度缓存遇到非默认设置时绕过。输入框、占位符、多行文本框、下拉框及图片替代文字沿用节点语言。补丁基于 Aster fe9dab9 的本地开发树，沿用其 [BSD-3-Clause](patches/LICENSE) 许可，原版权声明随源码树保留。
 
+### 可变字体
+
+已选中的字体若提供相应轴，`font-weight`、`font-stretch` 长属性、斜体和倾斜样式会设置轴值。按 [CSS Fonts 4](https://www.w3.org/TR/css-fonts-4/#font-optical-sizing-def) 的光学尺寸规则，自动模式使用 CSS 字号，`none` 保留默认轴值。最后应用 `font-variation-settings`，同名轴取末项，坐标限制在字体给出的区间。轴先参与 `ch` 和 `ex` 度量。每段保留实际使用的坐标，绘制、重绘和位图复用都检查同一实例。
+
+用 `tests/make_fonts.py` 生成测试字体后，给 `browser.py` 传 `--fixtures build/fixtures`。测试覆盖显式轴、高层属性、同一行交替字重和 `2ch` 布局。也可用 `--variable-cjk /path/to/NotoSansCJKsc-VF.ttf` 检查真实中文字体。与短文本缓存阶段相比，本轮 28 场对照增加 674 到 1,554 字节实例堆峰值，塑形次数、位图加载量和像素都相同。对照期间如果 Roman 开发树更新，可给两边的 `drivers.py` 传相同的 `--roman-object /path/to/roman.c.o` 固定绘制版本。
+
 ### 动态文本和按簇回退
 
 主字体裁剪后，运行期输入的地址、联系人等内容仍需可用的后备字库。按 CSS 家族列表顺序声明，例如 `font-family: AppSubset, RegionalFallback`。未声明的字库不会自动加入包。Aster 自带的宿主字体也会参与回退，验证缺字时须检查宿主实际注册的文件。

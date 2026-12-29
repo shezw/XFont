@@ -76,6 +76,10 @@ def make_variable(directory):
         ("Optical", 72, 200, 500, 750)
     ]):
         f = TTFont(directory/"base.ttf", recalcTimestamp=False)
+        for table in f["cmap"].tables:
+            if table.isUnicode():
+                table.cmap[ord("0")] = "e"
+                table.cmap[ord("x")] = "e"
         f["glyf"]["e"] = box(0, 0, size, height)
         f["hmtx"].metrics["e"] = (advance, 0)
         master = doc.addSourceDescriptor(name="master"+str(i), location={**default, axis:value},

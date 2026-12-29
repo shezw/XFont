@@ -20,7 +20,7 @@ def check(test, message):
         raise RuntimeError(message)
 
 
-def run(driver, fonts, work, fixtures=None):
+def run(driver, fonts, work, fixtures=None, variable_cjk=None):
     app = work / "app"
     app.mkdir()
     for name in (LATIN, CJK):
@@ -130,6 +130,73 @@ input,textarea{{width:420px;height:82px}}
             test, ids = render(name+"-fallback", value, extra=faces+"body{font-family:A,B}")
             check(test==control and ids==[gid], f"{name} failed cluster fallback with {ids}")
         print("Variation selectors, joined emoji, flag pairs and canonical equivalence passed")
+        shutil.copyfile(fixtures/"variable.ttf", app/"variable.ttf")
+        variable = ("@font-face{font-family:VF;src:url('variable.ttf')}"
+                    "body{font-family:VF;font-size:40px}")
+
+        def vf(name, settings):
+            return render("vf-"+name, "eeee", extra=variable+"body{"+settings+"}")[0]
+
+        regular = vf("normal", "font-weight:400")
+        thin = vf("thin", "font-weight:100")
+        thick = vf("thick", "font-weight:900")
+        check(len({regular,thin,thick})==3, "CSS weight not reflected in variable ink")
+        check(vf("explicit", "font-variation-settings:'wght' 900")==thick, "weight axis mismatch")
+        check(vf("override", "font-weight:900;font-variation-settings:'wght' 100")==thin,
+              "explicit weight must suppress synthetic bold")
+        check(vf("order","font-variation-settings:'wght' 900,'wght' 100")==thin, "axis order")
+        check(vf("clamp","font-variation-settings:'wght' 1200")==thick, "out-of-range axis")
+        check(vf("unknown","font-variation-settings:'XXXX' 1")==regular, "unknown axis")
+        check(vf("no-value","font-variation-settings:'wght'")==regular, "missing axis value")
+        wide = vf("wide", "font-stretch:125%")
+        check(wide!=regular and wide==vf("by-width","font-variation-settings:'wdth' 125") and
+              wide==vf("expanded","font-stretch:expanded"), "font stretch axis")
+        competing = ("@font-face{font-family:Pair;src:url('base.ttf');font-stretch:normal}"
+                     "@font-face{font-family:Pair;src:url('variable.ttf');font-stretch:125%}"
+                     "body{font-family:Pair;font-size:40px}")
+        normal_pair = render("pair-normal", "eeee", extra=competing)[0]
+        pair, _ = render("pair", "<div>eeee</div><div style='font-stretch:125%'>eeee</div>",
+                         extra=competing)
+        check(normal_pair!=wide and pair[:2*stride]==normal_pair[:stride]+wide[:stride],
+              "same-family selection ignored font-stretch")
+        units, _ = render("vf-ch", "<div>e</div><div style='font-weight:900'>e</div>",
+                          extra=variable+"div{width:2ch;height:72px;background:red;font-weight:100}")
+        widths = [sum(v==0 for v in units[row*WIDTH*4:(row+1)*WIDTH*4:4]) for row in (0,72)]
+        check(widths==[32,56], f"2ch boxes did not track variable weight: {widths}")
+        axes, _ = render("vf-units", "<div>e</div><div>e</div>", extra=variable+
+                         "div{width:2ch;height:72px;background:red;font-variation-settings:'wdth' 75}"
+                         "div+div{font-variation-settings:'wdth' 125}")
+        widths = [sum(v==0 for v in axes[row*WIDTH*4:(row+1)*WIDTH*4:4]) for row in (0,72)]
+        check(widths==[24,60], f"2ch boxes did not track explicit axes: {widths}")
+        optical_off = vf("off", "font-optical-sizing:none")
+        check(optical_off!=regular and optical_off==vf("opsz-default","font-variation-settings:'opsz' 12"),
+              "optical sizing opt-out")
+        check(regular==vf("opsz-auto","font-variation-settings:'opsz' 40"), "optical sizing auto")
+        html = '<div class="thin">eeee</div><div class="heavy">eeee</div><div class="thin">eeee</div>'
+        both = variable+".thin{font-weight:100}.heavy{font-weight:900}"
+        alternated = render("vf-blocks", html, extra=both)[0]
+        check(alternated[:3*stride]==thin[:stride]+thick[:stride]+thin[:stride],
+              "cached layout painted with the wrong instance")
+        run = render("vf-inline", '<span class="thin">ee</span><span class="heavy">ee</span>'
+                     '<span class="thin">ee</span>', extra=both)[0]
+        for y in range(72):
+            row=y*WIDTH*4
+            for start,stop,reference in [(0,32,thin),(32,88,thick),(88,120,thin)]:
+                expected=reference[row:row+4*(stop-start)]
+                check(run[row+4*start:row+4*stop]==expected, f"variable span {start} row {y}")
+        print("Variable weight, width, optical sizing, retained blocks and inline alternation passed")
+    if variable_cjk:
+        shutil.copyfile(variable_cjk, app/"real.ttf")
+        family=("@font-face{font-family:Real;src:url('real.ttf');font-weight:100 900}"
+                "body{font-family:Real}")
+        label="中文排版"
+        light=render("real-thin", label, language="zh-Hans", extra=family+"body{font-weight:100}")[0]
+        heavy=render("real-heavy", label, language="zh-Hans", extra=family+"body{font-weight:900}")[0]
+        alternating=render("real-alternating", f"<div>{label}</div><div style='font-weight:900'>{label}</div>"
+                           f"<div>{label}</div>", language="zh-Hans", extra=family+"body{font-weight:100}")[0]
+        check(light!=heavy and alternating[:3*stride]==light[:stride]+heavy[:stride]+light[:stride],
+              "real CJK variable font weights failed")
+        print("Real CJK variation alternation passed")
 
 
 if __name__ == "__main__":
@@ -138,10 +205,11 @@ if __name__ == "__main__":
     parser.add_argument("fonts", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--fixtures", type=Path, help="directory created by tests/make_fonts.py")
+    parser.add_argument("--variable-cjk", type=Path, help="optional NotoSansCJKsc-VF.ttf")
     args = parser.parse_args()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures)
+        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk)
     else:
         with tempfile.TemporaryDirectory() as root:
-            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures)
+            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk)

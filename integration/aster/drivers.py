@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Build a pair of deterministic headless drivers from one Aster Unix Makefiles build."""
 from pathlib import Path
+import argparse
 import shlex
 import subprocess
-import sys
 
-src, build = (Path(p).resolve() for p in sys.argv[1:])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("src", type=Path)
+parser.add_argument("build", type=Path)
+parser.add_argument("--roman-object", type=Path, help="pin the same Roman object in both headless drivers")
+args = parser.parse_args()
+src, build = args.src.resolve(), args.build.resolve()
 rt = build/"runtime"
 demo = rt/"CMakeFiles/aster_view_demo.dir"
 out = build/"xf-drivers"
@@ -39,6 +44,10 @@ driver.write_text(code)
 link = shlex.split((demo/"link.txt").read_text())
 index = next(i for i,s in enumerate(link) if s.endswith("/view_demo.c.o"))
 link[index] = compile_unit("aster_view_demo",driver)
+if args.roman_object:
+    # A sibling Roman checkout may change between the reference and test builds.
+    # Resolve its entry points before the static graphics archive in both hosts.
+    link.insert(index+1,str(args.roman_object.resolve(strict=True)))
 for name in ("control","xfont"):
     cmd = link.copy()
     cmd[cmd.index("-o")+1] = str(out/name)

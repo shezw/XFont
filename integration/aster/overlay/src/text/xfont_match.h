@@ -10,7 +10,9 @@ static inline AsterStatus text_match_cluster(AsterText *t,uint32_t id,int size,
         const uint32_t *cp,size_t n,const hb_segment_properties_t *props,
         const AsterOTOptions *ot,XF_Match *match)
 {
-    AsterStatus s=aster_font_size(t,id,size);
+    AsterStatus s=text_design_style(t,aster_font(t,id),ot,size);
+    if(s!=ASTER_OK)return s;
+    s=aster_font_size(t,id,size);
     if(s!=ASTER_OK)return s;
     if(!t->hb_buffer)t->hb_buffer=hb_buffer_create();
     if(!t->hb_buffer || t->hb_buffer==hb_buffer_get_empty() || t->scope.failed) {
