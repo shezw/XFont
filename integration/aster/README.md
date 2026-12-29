@@ -106,7 +106,7 @@ python3 integration/aster/loading.py "$ASTER" build/web --output build/loading
 
 在同一台 macOS arm64 主机分别运行 XJS 和 QuickJS，TTF、先查询布局、两种 WOFF2 和动态注册共五条路径都通过。测试字串 `home` 的宽度从 130.671875 px 变为 48 px，最终图像与原始字体逐像素相同。动态注册还比较 Canvas，加载失败后验证 ready 仍会完成。
 
-当前 Aster 的两个 `font_display_cairo` 测试在原版和接入版都因下拉框主题底色为 `#fdfdfc` 而非硬编码的纯白失败。[loading.py](loading.py) 保留原测试，另行比较同一主题中的控件。等待时整框与空控件一致，加载后与 TTF 参考一致，与空控件相差 152 个像素，与后备字体相差 496 个像素。
+[下拉框回归测试](patches/font-display.patch) 在同一主题下对照完整画面。等待时与空控件一致，放行一次网络请求后与本地 TTF 参考一致，标签区域有 152 个像素发生变化。XJS 和 QuickJS 各自用目录、ASTP 两种挂载运行 `ctest --test-dir build/web -R '^aster_font_display_cairo_' --output-on-failure` 均通过，包括每次 584 或 582 个分配位置的失败恢复与 100 次挂起销毁。该检查只改动测试副本。独立的 [WOFF2 浏览器检查](loading.py) 还确认加载结果与后备字体相差 496 个像素。
 
 ## 构建
 

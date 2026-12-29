@@ -1,0 +1,55 @@
+--- a/tests/font_display_test.c
++++ b/tests/font_display_test.c
+@@ -151,14 +151,35 @@
+             AsterTextCaret caret;OK(aster_text_caret(n->control->layout,(AsterTextPosition){1,ASTER_TEXT_DOWNSTREAM},&caret));CHECK(caret.height>0);}
+         if(dom_is(n->node,"img") && n->paragraphs){visible=hidden=0;glyphs(n->paragraphs->layout,&visible,&hidden);CHECK(!visible && hidden);}}
+     CHECK(controls==2);close_page(a,&p,baseline);
+-    /* select labels are temporary layouts owned by paint. Check their actual
+-     * pixels as well as the retained layouts of the other controls. */
++    /* Select labels exist only during paint. Keep the whole control in the
++     * comparison, including the host theme, border and arrow. */
++    const char *style="select{font-family:Remote;font-size:20px;width:140px;height:36px}";
++    const char *label="<select id=icon><option>home</option></select>";
++    uint32_t pixels[320*50],blank[320*50],reference[320*50];
++    p=page(a,backend,style,"<select id=icon><option></option></select>");
++    OK(aster_view_resize(p.view,320,50));
++    OK(aster_view_render(p.view,(AsterDrawTarget){blank,320,50,320}));
++    close_page(a,&p,baseline);
++    strcpy(css,"@font-face{font-family:Remote;src:url(AsterIcons.ttf)}");
++    strcat(css,style);p=page(a,backend,css,label);
++    OK(aster_view_resize(p.view,320,50));
++    OK(aster_view_render(p.view,(AsterDrawTarget){reference,320,50,320}));
++    CHECK(aster_text_font_count(p.view->text)==2);
++    size_t ink_pixels=0;
++    for(unsigned y=4;y<32;++y)for(unsigned x=4;x<110;++x)
++        if(reference[y*320+x]!=blank[y*320+x])++ink_pixels;
++    CHECK(ink_pixels>0);
++    close_page(a,&p,baseline);
+     rule(css,sizeof(css),"block","select-label",NULL);
+-    strcat(css,"select{font-family:Remote;font-size:20px;width:140px;height:36px}");
+-    p=page(a,backend,css,"<select id=icon><option>home</option></select>");
+-    uint32_t pixels[320*50];OK(aster_view_resize(p.view,320,50));
++    strcat(css,style);p=page(a,backend,css,label);
++    OK(aster_view_resize(p.view,320,50));
+     OK(aster_view_render(p.view,(AsterDrawTarget){pixels,320,50,320}));
+-    for(unsigned y=4;y<32;++y)for(unsigned x=4;x<110;++x)CHECK(pixels[y*320+x]==UINT32_C(0xffffffff));
++    CHECK(!memcmp(pixels,blank,sizeof(pixels)));
++    received(a,"select-label");gate("release","select-label");idle(a);
++    OK(aster_view_render(p.view,(AsterDrawTarget){pixels,320,50,320}));
++    CHECK(aster_text_font_count(p.view->text)==2);
++    CHECK(!memcmp(pixels,reference,sizeof(pixels)));
++    printf("PASS select label: hidden while pending, %zu ink pixels after load\n",ink_pixels);
+     close_page(a,&p,baseline);
+     puts("PASS invisible fallback: partial ligature range, cross-span grapheme, form text/carets, select and image alt");
+ }
+--- a/tests/font_display.py
++++ b/tests/font_display.py
+@@ -56,7 +56,7 @@
+         print(json.dumps(dict(requests=trace)), flush=True)
+         assert result.returncode == 0, result.returncode
+         assert not any(token in trace for token in ("optional", "optional-local", "unused")), trace
+-        for token in ("block", "auto", "swap", "fallback", "expired", "chain1", "chain2", "early", "removed", "pair-a", "pair-b"):
++        for token in ("block", "auto", "swap", "fallback", "expired", "chain1", "chain2", "early", "removed", "pair-a", "pair-b", "select-label"):
+             assert trace.count(token) == 1, (token, trace)
+     finally:
+         stopping.set()
