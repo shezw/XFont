@@ -137,6 +137,7 @@ cmake -S "$ASTER" -B build/web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/web --target aster_view_demo aster_text_fixtures -j 8
 python3 integration/aster/drivers.py "$ASTER" build/web
 python3 integration/aster/test_assets.py
+python3 integration/aster/test_budget.py
 # 使用浏览器源码树时额外运行。合成样本使用 fontTools。
 python3 tests/make_fonts.py build/fixtures
 python3 integration/aster/browser.py build/web/xf-drivers/xfont build/web/runtime/text-fixtures/app \
@@ -264,7 +265,9 @@ python3 integration/aster/budget.py build/web/xf-drivers/xfont build/release --a
   --control build/web/xf-drivers/control
 ```
 
-[复测脚本](budget.py) 使用 `samples.py --compact` 的输出和固定时钟驱动。仅对子进程指定 `--deny-network` 和 `ASTER_IMAGE_INITIAL_MAX_DIM=25`。Aster 先按小尺寸解码本地 JPEG，绘制时按需求加载更大图像。两组对照各自回答一个问题。
+[复测脚本](budget.py) 使用 `samples.py --compact` 的输出和固定时钟驱动。默认仅对子进程指定 `--deny-network` 和 `ASTER_IMAGE_INITIAL_MAX_DIM=25`。Aster 先按小尺寸解码本地 JPEG，绘制时按需求加载更大图像。使用 `--jpeg default` 可清除子进程继承的尺寸设置，测量宿主默认策略。
+
+追加 `--reserved 1048576` 可在 16 MiB 实例上限内留出 1 MiB。两条路径都要报告相同的预留字节数，实际堆峰值不得超过余下的 15 MiB。输出增加 `reserved` 和 `remaining` 两列，后者是扣除预留量与 XFont 路径堆峰值后剩余的字节数。仅改变预留量就会改变缓存回收时机。不要用一次运行的剩余量推断可用预算。
 
 - `--control` 比较同一份裁剪应用在相同预算和解码设置下的原生文字路径及 XFont 路径。两份 ARGB 帧须逐字节一致，双方关页后都只能保留宿主实例。
 - `different_bytes` 记录相对原画质参考的实际差异。`--audit` 另将字体编号、字形编号、字号、粗体状态、位图宽高逐场去重后与原画质记录比较。重复栅格化同一个字形不影响结果。使用同一份字体、同版本的跟踪构建和完整场景日志，非跟踪构建省略 `--audit`。
