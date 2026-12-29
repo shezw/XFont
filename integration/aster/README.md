@@ -39,11 +39,24 @@ export ASTER="$PWD/build/aster-browser"
 
 ### 缓存预算
 
-短文本缓存最多保留 32 字节 UTF-8 输入和 32 个字形，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界和显式 OpenType 设置。最多检查 4 个相邻槽。默认 64 槽在 arm64 占 31,232 字节固定空间。构建时可用 `-DXFONT_SHAPE_CACHE_SLOTS=8` 收到 3,904 字节，槽数需为至少 4 的二次幂。
+短文本缓存最多保留 32 字节 UTF-8 输入，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界、可变字体和显式 OpenType 设置。每次最多查 4 个相邻槽，满时淘汰其中最久未使用的一条。
+
+每槽在 arm64 上为 232 字节。没有偏移时可存 32 个字形，有偏移时同一块空间最多保留 16 个字形及各自的横纵偏移。字形编号、26.6 步进或偏移不能无损放进 16 位字段时，使用原精度正常排版并跳过写入缓存。[位置回归](cache_test.c) 比较带光标的独立排版、首次请求和重复请求，包含叠加音标、16 与 17 字形边界和 1,024 px 大字。
 
 `aster_text_cache_limit` 可以独立设置位图、布局、字体流预算。前两者收紧时按最近使用顺序淘汰，调用方仍持有的布局继续有效。字体流按整页分配，调整时先释放旧页，分配失败返回 `ASTER_NOMEM` 并退回直接读取。`aster_text_cache_usage` 可读取占用。短文本槽属于固定内存，清空时只丢弃内容。
 
-在同版本 XJS、Roman 和相同裁剪字库上对照启用前的 28 个场景，[逐场数据](cache.csv) 显示主排版调用从 2,706 次降到 1,994 次，减少 26.3%。位图加载均为 6,689 次，像素完全相同，单场堆峰值少 177 到 2,193 字节。计数只包含 `xf-run`，不含按簇选字库的探测。该对照衡量调用量，无法推算帧率。
+在同版本 XJS、Roman 和相同裁剪字库上，[逐场数据](cache.csv) 对比早期适配和当前浏览器版本。28 场主排版调用从 2,706 次降到 1,934 次，减少 28.5%。计数只包含 `xf-run`，不含按簇选字库的探测。该对照衡量调用量，无法推算帧率。实例堆成本另用下文的未跟踪 Release 对照。
+
+构建参数 `-DXFONT_SHAPE_CACHE_SLOTS=64` 指定槽数，取至少 4 的二次幂。下表使用相同的 28 个场景，全部帧与参考逐字节相同，均有 6,689 次位图加载。[各场调用量](slots.csv) 包含 8 个应用版本。
+
+| 槽数 | 每实例固定空间 | 28 场塑形调用 |
+|---:|---:|---:|
+| 4 | 928 B | 2,958 |
+| 8 | 1,856 B | 2,676 |
+| 16 | 3,712 B | 2,360 |
+| 32 | 7,424 B | 2,073 |
+| 64（默认） | 14,848 B | 1,934 |
+| 128 | 29,696 B | 1,922 |
 
 ```sh
 cmake --build build/web --target xfont-cache-check
@@ -134,7 +147,7 @@ build/web/runtime/aster_view_demo --app "$PWD/build/coffee" --backend roman \
 
 ## 实测范围
 
-[28 组逐页结果](results.csv)对应 Aster fe9dab9、Roman cd5c7b0、XJS d70c3d2、sampleApps 613af97 附近的本地开发树。对照与实验从同一份工作树构建。原版 Aster 使用完整字体，XFont 使用裁剪后的字体。合计 2,706 次塑形、6,689 次字形栅格化，无编号 0 的缺字。28 对输出的全部 ARGB 字节相同。另在双后端构建中关闭跟踪，使用原始时钟和 Roman，8 个版本的首屏也均与对应原版一致。
+[28 组逐页结果](results.csv)对应 Aster fe9dab9、Roman cd5c7b0、XJS d70c3d2、sampleApps 613af97 附近的本地开发树。对照与实验从同一份工作树构建，固定相同的 XJS 静态库和 Roman 对象。原版 Aster 使用完整字体，XFont 使用裁剪后的字体。合计 1,934 次塑形、6,689 次字形栅格化，无编号 0 的缺字。28 对输出的全部 ARGB 字节相同。
 
 | 应用 | 覆盖 |
 |---|---|
@@ -147,13 +160,33 @@ build/web/runtime/aster_view_demo --app "$PWD/build/coffee" --backend roman \
 
 | 应用 | 完整字体 | 裁剪字体 | 资源降幅 | 首屏堆峰值减少 |
 |---|---:|---:|---:|---:|
-| 中文点餐 React | 17,184,960 B | 555,584 B | 96.8% | 999 KiB |
-| 中文点餐 Vue | 17,184,960 B | 551,084 B | 96.8% | 1,000 KiB |
-| 咖啡机 React | 714,396 B | 189,584 B | 73.5% | 93 KiB |
-| 咖啡机 Vue | 714,396 B | 186,512 B | 73.9% | 95 KiB |
+| 中文点餐 React | 17,184,960 B | 555,584 B | 96.8% | 1,008 KiB |
+| 中文点餐 Vue | 17,184,960 B | 551,084 B | 96.8% | 1,009 KiB |
+| 咖啡机 React | 714,396 B | 189,584 B | 73.5% | 103 KiB |
+| 咖啡机 Vue | 714,396 B | 186,512 B | 73.9% | 105 KiB |
 
-播放器和特效页没有可继续裁剪的目标字体。尺寸差异来自字体资源，未测出动态引擎代码体积或整页速度收益。
+播放器和特效页没有可继续裁剪的目标字体。上表的堆差包含适配层和资源差异。
 
 240 × 280 使用 8 MiB 实例预算，720p 与 1080p 使用桌面 unlimited。原始 720p XJS 应用试跑时中文点餐在 16 MiB 返回内存不足，咖啡机在同预算进程异常退出。当前验证覆盖上述字形和画面，未验证这些大屏页面在 16 MiB 或实板上的运行。
 
 另在 Cairo 与 Roman 同编译的配置中验证 Cairo 文字覆盖、链接、故障恢复、样式段、布局缓存、行内边缘、目录与包加载、光标、重绘和文本装饰。仅开启 Roman 时，Aster 原有故障恢复用例只尝试 Cairo 和 ThorVG。字幕接口测试 `aster_text_track_lifecycle`、`aster_text_track_window` 在实验和原版对照中均失败，未计入上述字形结果。
+
+### 同字库的 Release 对照
+
+为单独测量接入成本，原版和接入版都读取上面同一份裁剪后应用。两边都关闭 `XFONT_AUDIT` 和 `XFONT_SYSTEM`，启用 Roman、Cairo、`-O3` 和链接裁切。每组只与同一 JS 引擎的未接入宿主比较。两组各 28 场都与跟踪版的每个 ARGB 字节一致，关闭页面后只留下宿主实例。下表的差值为接入版减原版，宿主为 macOS arm64。
+
+| 配置 | Mach-O 的 `__text` 增量 | `strip -S -x` 后文件 | 实例堆峰值差范围 | 峰值差中位数 |
+|---|---:|---:|---:|---:|
+| [XJS，彩色，64 槽](release.csv) | +31,196 B | 8,402,024 → 8,437,976 B | −9,904 到 −1,744 B | −9,488 B |
+| [QuickJS，灰度，8 槽](release-quickjs.csv) | +22,812 B | 8,270,408 → 8,305,464 B | −30,840 到 +11,008 B | −18,384 B |
+
+以相同参数分别构建原版及接入版，使用各自的源目录和构建目录。下面的 `build/release` 是前文 `samples.py --compact` 已通过的跟踪结果。若 Roman 正在同步开发，可给两次 `drivers.py` 传同一 `--roman-object /path/to/roman.c.o`。加 `--host` 同时保留原始时钟的 `xf-drivers/host` 供测量二进制。
+
+```sh
+python3 integration/aster/drivers.py "$ORIGINAL" build/original --host
+python3 integration/aster/drivers.py "$ASTER" build/product --host
+python3 integration/aster/release.py build/original/xf-drivers/xfont \
+  build/product/xf-drivers/xfont build/release > build/product.csv
+```
+
+当前原版和接入版的 XJS 都有五项 `aster_canvas_text*` 回归失败，涉及脚本求值和强制回收后的内存断言。QuickJS 精简配置通过了相同范围的全部 23 项。它们与独立的 DOM、Canvas 字形和宽度检查分别记录。

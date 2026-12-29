@@ -822,7 +822,7 @@
      if (cacheable) {
          lang_len=strlen(lang_str);
          if (lang_len>sizeof(t->shape_cache[0].lang)) cacheable=false;
-@@ -423,21 +463,21 @@
+@@ -423,30 +463,34 @@
          h^=(uint64_t)(uint32_t)style->size; h*=UINT64_C(1099511628211);
          h^=(uint64_t)(uint32_t)w->script[run.start]; h*=UINT64_C(1099511628211);
          for (size_t i=0;i<lang_len;++i){h^=(unsigned char)lang_str[i];h*=UINT64_C(1099511628211);}
@@ -839,13 +839,14 @@
 -        const TextShapeEntry *ce=&t->shape_cache[sc_hash & (TEXT_SHAPE_CACHE_SLOTS-1)];
 -        if (ce->valid && ce->hash==sc_hash && ce->font_id==font && ce->size==style->size &&
 -            ce->script==w->script[run.start] && ce->len==(uint8_t)run_len &&
-+    /* Stop at an empty slot. On a full neighbourhood replace the home
-+     * entry. The table is only invalidated as a whole. No LRU metadata. */
++    /* Stop at an empty slot. When all four candidates are occupied,
++     * evict the least recent. Unsigned ages only affect replacement. */
 +    size_t slot=sc_hash & (TEXT_SHAPE_CACHE_SLOTS-1);
++    uint32_t oldest=0;
 +    if (cacheable && !af->shaping_invalid) for (unsigned probe=0;probe<4;++probe) {
-+        size_t index=(slot+probe)&(TEXT_SHAPE_CACHE_SLOTS-1);
-+        const TextShapeEntry *ce=&t->shape_cache[index];
-+        if (!ce->valid) { slot=index;break; }
++        size_t index=(sc_hash+probe)&(TEXT_SHAPE_CACHE_SLOTS-1);
++        TextShapeEntry *ce=&t->shape_cache[index];
++        if (ce->kind==TEXT_SHAPE_EMPTY) { slot=index;break; }
 +        if (ce->hash==sc_hash && ce->font_id==font && ce->size==style->size &&
 +            ce->script==w->script[run.start] && ce->len==(uint8_t)nbytes &&
              ce->lang_len==(uint8_t)lang_len &&
@@ -854,8 +855,55 @@
 +            !memcmp(ce->chars,sc_chars,nbytes)) {
              s=aster_font_size(t,font,style->size);
              if (s!=ASTER_OK) return s;
++            ce->used=++t->shape_tick;
++            bool placed=ce->kind==TEXT_SHAPE_POSITIONED;
++            const TextShapedGlyph *glyphs=placed?ce->placed.glyphs:ce->flat;
              for (unsigned i=0;s==ASTER_OK && i<ce->glyph_count;++i) {
-@@ -514,16 +554,16 @@
+                 size_t cluster=line_start+ce->clusters[i];
+-                const TextShapedGlyph *g=&ce->glyphs[i];
+-                float advance=g->x_advance/64.0f*scale;
++                float advance=glyphs[i].advance/64.0f*scale;
+                 if (emit) {
+-                    s=append_glyph(l,(AsterGlyph){font,g->codepoint,w->bytes[cluster],
+-                        *pen+g->x_offset/64.0f*scale,baseline-g->y_offset/64.0f*scale,advance,
++                    TextShapedOffset d=placed?ce->placed.offsets[i]:(TextShapedOffset){0};
++                    s=append_glyph(l,(AsterGlyph){font,glyphs[i].glyph,w->bytes[cluster],
++                        *pen+d.x/64.0f*scale,baseline-d.y/64.0f*scale,advance,
+                         w->span[cluster],(uint32_t)style->size,w->levels[cluster],
+                         w->hidden && w->hidden[cluster],bold});
+                 }
+@@ -455,6 +499,8 @@
+             }
+             return aster_text_error(t,s);
+         }
++        uint32_t age=t->shape_tick-ce->used;
++        if(age>oldest){oldest=age;slot=index;}
+     }
+     s=aster_font_size(t,font,style->size);
+     if (s!=ASTER_OK) return s;
+@@ -484,13 +530,17 @@
+     hb_glyph_position_t *pos=hb_buffer_get_glyph_positions(buffer,NULL);
+     bool reverse=(w->levels[run.start]&1)!=0; size_t gap=reverse ? run.end-1 : run.start+1;
+     float cluster_pen=*pen;unsigned cluster_first=0;
+-    bool can_store=cacheable && count<=TEXT_SHAPE_CACHE_MAX_LEN;
++    bool can_store=cacheable && count<=TEXT_SHAPE_CACHE_MAX_LEN,placed=false;
+     for (unsigned i=0;s==ASTER_OK && i<count;++i) {
+         size_t cluster=line_start+info[i].cluster;
+         if (cluster>=line_end) { s=ASTER_CORRUPT; break; }
+-        if (can_store && (pos[i].x_offset<INT16_MIN || pos[i].x_offset>INT16_MAX ||
+-                          pos[i].y_offset<INT16_MIN || pos[i].y_offset>INT16_MAX))
+-            can_store=false;
++        if(can_store){
++            if(pos[i].x_offset || pos[i].y_offset)placed=true;
++            if((placed && count>TEXT_SHAPE_CACHE_PLACED) || info[i].codepoint>UINT16_MAX ||
++               pos[i].x_advance<INT16_MIN || pos[i].x_advance>INT16_MAX ||
++               pos[i].x_offset<INT16_MIN || pos[i].x_offset>INT16_MAX ||
++               pos[i].y_offset<INT16_MIN || pos[i].y_offset>INT16_MAX)can_store=false;
++        }
+         /* Zero-width boundaries retain shaping context. A boundary within a
+          * ligature is placed at that cluster's logical end, without splitting
+          * the glyph or introducing a wrapping opportunity. */
+@@ -514,21 +564,24 @@
          }
      }
      if (s==ASTER_OK && can_store && !af->shaping_invalid && !t->scope.failed && af->io_status==ASTER_OK) {
@@ -872,10 +920,21 @@
          if (lang_len) memcpy(ce->lang,lang_str,lang_len);
 -        memcpy(ce->chars,sc_chars,run_len);
 +        memcpy(ce->chars,sc_chars,nbytes);
++        TextShapedGlyph *glyphs=placed?ce->placed.glyphs:ce->flat;
          for (unsigned i=0;i<count;++i) {
              ce->clusters[i]=(uint8_t)info[i].cluster;
-             ce->glyphs[i]=(TextShapedGlyph){info[i].codepoint,pos[i].x_advance,(int16_t)pos[i].x_offset,(int16_t)pos[i].y_offset};
-@@ -564,7 +604,8 @@
+-            ce->glyphs[i]=(TextShapedGlyph){info[i].codepoint,pos[i].x_advance,(int16_t)pos[i].x_offset,(int16_t)pos[i].y_offset};
+-        }
+-        ce->valid=1;
++            glyphs[i]=(TextShapedGlyph){(uint16_t)info[i].codepoint,(int16_t)pos[i].x_advance};
++            if(placed)ce->placed.offsets[i]=(TextShapedOffset){(int16_t)pos[i].x_offset,(int16_t)pos[i].y_offset};
++        }
++        ce->used=++t->shape_tick;
++        ce->kind=placed?TEXT_SHAPE_POSITIONED:TEXT_SHAPE_FLAT;
+     }
+     while (emit && w->edges.count && s==ASTER_OK && (reverse ? gap>run.start : gap<run.end)) {
+         s=edge_gap(l,w,gap,reverse,pen,baseline,w->levels[run.start]);
+@@ -564,7 +617,8 @@
      if (a->source->object || b->source->object) return false;
      if (a==b) return true;
      const char *al=a->source->language ? a->source->language : "und",*bl=b->source->language ? b->source->language : "und";
@@ -885,7 +944,7 @@
  }
  static AsterStatus shape_line(AsterTextLayout *l, TextWork *w, const TextStyle *styles,
                               size_t start, size_t end, TextBidiBase base,
-@@ -610,7 +651,7 @@
+@@ -610,7 +664,7 @@
  static bool prepare_style(AsterText *t,const AsterTextStyle *source,TextStyle *out)
  {
      if (!source || !isfinite(source->size) || source->size<0 || source->size>4096 ||
@@ -894,7 +953,7 @@
          (source->font_count && !source->fonts)) return false;
      if (source->object && (!isfinite(source->object->advance) || !isfinite(source->object->ascent) || !isfinite(source->object->descent))) return false;
      *out=(TextStyle){.source=source,.size=(int)lroundf(source->size*64)};
-@@ -627,7 +668,15 @@
+@@ -627,7 +681,15 @@
  }
  void text_inline_strut(AsterText *t,const AsterTextStyle *style,uint32_t font,float *above,float *below)
  {
@@ -911,7 +970,7 @@
      float upem,f_asc,f_desc,f_ht;
      if (af->astf.header) {
          const AstfHeader *h=af->astf.header;
-@@ -635,7 +684,14 @@
+@@ -635,7 +697,14 @@
      } else {
          FT_Face face=af->face;
          upem=(float)face->units_per_EM; f_asc=(float)face->ascender; f_desc=(float)face->descender; f_ht=(float)face->height;
@@ -927,7 +986,7 @@
      float scale=style->size/upem;
      float ascent=f_asc*scale,descent=-f_desc*scale;
      float height=style->line_height_set || style->line_height>0 ? style->line_height : f_ht*scale;
-@@ -989,7 +1045,7 @@
+@@ -989,7 +1058,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -936,7 +995,7 @@
          /* Mandatory line separators end shaping context, but keep the same
           * paragraph embedding levels and base direction (notably U+2028). */
          for (size_t hard_start=start;hard_start<=end;) {
-@@ -1273,7 +1329,7 @@
+@@ -1273,7 +1342,7 @@
      uint64_t ic_hash=0;
      uint8_t ic_flags=0,ic_lang_len=0;
      const char *ic_lang="und";
@@ -945,7 +1004,7 @@
          (span_count==0 || (span_count==1 && spans[0].kind==ASTER_TEXT_SPAN && !spans[0].style.object)) &&
          styles[0].font_count<=4) {
          const AsterTextStyle *ts=styles[0].source;
-@@ -1360,7 +1416,7 @@
+@@ -1360,7 +1429,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -1353,7 +1412,7 @@
 +    u.stream_bytes=t->stream_capacity*sizeof(FontStreamPage);
 +#if !MCU_OPTIMIZE
 +    u.shape_capacity_bytes=sizeof t->shape_cache;
-+    for(size_t i=0;i<TEXT_SHAPE_CACHE_SLOTS;++i)u.shape_entries+=t->shape_cache[i].valid!=0;
++    for(size_t i=0;i<TEXT_SHAPE_CACHE_SLOTS;++i)u.shape_entries+=t->shape_cache[i].kind!=TEXT_SHAPE_EMPTY;
 +#endif
 +    return u;
 +}
@@ -1401,9 +1460,10 @@
 +#endif
      FT_StreamRec stream;
      FT_Face face;
-+    struct XFontDesign *design;
- #if !MCU_OPTIMIZE
+-#if !MCU_OPTIMIZE
 -    bool shaping_invalid;
++    struct XFontDesign *design;
++#if !MCU_OPTIMIZE
      hb_font_t *hb,*hb_base;
  #endif
      AsterStatus io_status;
@@ -1416,11 +1476,16 @@
      unsigned width, height;
      size_t bytes;
      uint8_t pixels[];
-@@ -81,7 +87,14 @@
+@@ -81,22 +87,36 @@
  } TextNominalGlyph;
  #endif
  #if !MCU_OPTIMIZE
 -enum { TEXT_SHAPE_CACHE_SLOTS = 64, TEXT_SHAPE_CACHE_MAX_LEN = 32 };
+-typedef struct {
+-    uint32_t codepoint;
+-    int32_t x_advance;
+-    int16_t x_offset, y_offset;
+-} TextShapedGlyph;
 +#ifndef XFONT_SHAPE_CACHE_SLOTS
 +#define XFONT_SHAPE_CACHE_SLOTS 64
 +#endif
@@ -1428,11 +1493,45 @@
 +#error XFONT_SHAPE_CACHE_SLOTS must be a power of two of at least four
 +#endif
 +/* The input key is measured in UTF-8 bytes. Output clusters index UTF-32. */
-+enum { TEXT_SHAPE_CACHE_SLOTS = XFONT_SHAPE_CACHE_SLOTS, TEXT_SHAPE_CACHE_MAX_LEN = 32 };
++enum { TEXT_SHAPE_CACHE_SLOTS = XFONT_SHAPE_CACHE_SLOTS, TEXT_SHAPE_CACHE_MAX_LEN = 32,
++       TEXT_SHAPE_CACHE_PLACED = TEXT_SHAPE_CACHE_MAX_LEN/2 };
++enum { TEXT_SHAPE_EMPTY, TEXT_SHAPE_FLAT, TEXT_SHAPE_POSITIONED };
++typedef struct { uint16_t glyph; int16_t advance; } TextShapedGlyph;
++typedef struct { int16_t x,y; } TextShapedOffset;
  typedef struct {
-     uint32_t codepoint;
-     int32_t x_advance;
-@@ -146,8 +159,20 @@
+     uint64_t hash;
+     uint32_t font_id;
+     int size;
+     hb_script_t script;
+-    uint8_t len, glyph_count, lang_len, valid;
++    uint8_t len, glyph_count, lang_len, kind;
++    uint32_t used;
+     char lang[12];
+     uint8_t chars[TEXT_SHAPE_CACHE_MAX_LEN];
+     uint8_t clusters[TEXT_SHAPE_CACHE_MAX_LEN];
+-    TextShapedGlyph glyphs[TEXT_SHAPE_CACHE_MAX_LEN];
++    /* Keep common rows dense. Never quantize positions to enter the cache. */
++    union {
++        TextShapedGlyph flat[TEXT_SHAPE_CACHE_MAX_LEN];
++        struct {
++            TextShapedGlyph glyphs[TEXT_SHAPE_CACHE_PLACED];
++            TextShapedOffset offsets[TEXT_SHAPE_CACHE_PLACED];
++        } placed;
++    };
+ } TextShapeEntry;
+ #endif
+ struct AsterText {
+@@ -125,6 +145,9 @@
+     uint64_t metric_tick;
+     TextIntrinsicCache intrinsic_cache[128];
+     AsterFontCacheTier stream_tier;
++#if !MCU_OPTIMIZE
++    uint32_t shape_tick;
++#endif
+     FontStreamPage *stream_pool;
+     size_t stream_capacity;
+     FontStreamPage *stream_first, *stream_last, *stream_buckets[ASTER_FONT_PAGE_BUCKETS];
+@@ -146,8 +169,20 @@
      size_t vertical_count,vertical_capacity;
      TextSpanGlyphRange *span_ranges;
      uint32_t span_range_count;
@@ -1453,7 +1552,7 @@
  void text_layout_build_span_ranges(AsterTextLayout *l);
  /* Slots never move: FreeType retains the address of the embedded stream. */
  static inline AsterFont *aster_font(AsterText *t,uint32_t id)
-@@ -165,6 +190,8 @@
+@@ -165,6 +200,8 @@
  AsterStatus aster_font_size(AsterText *text, uint32_t font, int size);
  AsterStatus aster_text_error(AsterText *text, AsterStatus fallback);
  void text_glyph_cache_remove_font(AsterText *text, uint32_t font);
