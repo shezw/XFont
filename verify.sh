@@ -7,7 +7,17 @@ if [[ ! -x "$cx" ]]; then cx=$(command -v "${CXC:-cxc}"); fi
 runtime=${XFONT_RUNTIME:-"$root/../../cxc0/runtime"}
 fonts=${1:?Pass a directory with the Noto fonts listed in README.md}
 roman=${ROMAN_ROOT:-"$root/../roman"}
+browser=OFF
+case "${2:-}" in
+    --browser) browser=ON ;;
+    "") ;;
+    *) echo "Usage: ./verify.sh FONTS [--browser]" >&2; exit 2 ;;
+esac
 mkdir -p build
+if [[ $browser == ON ]]; then
+    fixtures="$root/build/check-fonts"
+    "${XFONT_TEST_PYTHON:-python3}" tests/make_fonts.py "$fixtures" --latin "$fonts/NotoSans-Regular.ttf"
+fi
 "$cx" check .
 "$cx" check tests/font_test.cx --root src --no-heap
 "$cx" check examples/label.cx --root src --no-heap
@@ -19,7 +29,7 @@ for config in host san; do
     flags=""
     if [[ $config == san ]]; then flags="$san"; fi
     out=build/$config
-    cmake -S . -B "$out" -DXFONT_TOOLS=ON -DCMAKE_BUILD_TYPE=Release \
+    cmake -S . -B "$out" -DXFONT_TOOLS=ON -DXFONT_BROWSER="$browser" -DCMAKE_BUILD_TYPE=Release \
         -DXFONT_CXC="$cx" -DXFONT_RUNTIME="$runtime" -DCMAKE_C_FLAGS="$flags"
     cmake --build "$out" --parallel 4
     pack=$out/xfont-pack
@@ -38,6 +48,17 @@ for config in host san; do
     check arabic ar NotoNaskhArabic-Regular.ttf سلام
     check devanagari hi NotoSansDevanagari-Regular.ttf नमस्ते
     check chinese zh NotoSansCJKsc-Regular.otf 正在播放
+    if [[ $browser == ON ]]; then
+        "$out/xfont-browser-check" "$fonts" "$fixtures"
+        "$out/xfont-face-check" "$fixtures" "$fonts" latin.woff2
+        if [[ -f "$fonts/AsterIcons-ttf.woff2" ]]; then
+            "$out/xfont-face-check" "$fixtures" "$fonts"
+        fi
+        "$out/xfont-color-check" "$fixtures"
+        "$out/xfont-edit-check" "$fonts" "$fixtures" "${XFONT_EDIT_ROUNDS:-350}"
+        "$out/xfont-browser" "$fonts/NotoSans-Regular.ttf" "$fonts/NotoSansCJKsc-Regular.otf" \
+            "$fixtures/variable.ttf" "$fixtures/layers.ttf"
+    fi
     for bad in '七' $'\300\200'; do
         printf '%s\n' "$bad" > "$out/bad.txt"
         if "$pack" "$fonts/NotoSans-Regular.ttf" 16 "$out/bad.txt" "$out/bad.xfp" 2>"$out/rejection"; then

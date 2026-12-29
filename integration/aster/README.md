@@ -79,7 +79,14 @@ python3 integration/aster/cache_compare.py build/before build/after
 
 `AsterViewConfig.font_download_bytes` 控制传输大小，`font_sfnt_bytes` 控制每份解码后字体，默认 64 MiB。显式注册可用 `AsterFontOptions.max_sfnt_bytes`，零值沿用实例预算。遇到超限文件，注册返回 `ASTER_DENIED`，网页继续尝试下一个来源。容器头检查与解码后检查不能替代完整的字体净化或进程隔离，解压工作区仍消耗实例内存。
 
-在 macOS arm64、Aster FreeType 2.15、相同分配器和同一份 214,612 字节的 Noto Sans WOFF2 上运行 [source_test.c](source_test.c)，打开峰值增量由 2,272,496 降至 1,843,420 字节，常驻增量由 795,282 降至 580,630 字节。统计范围为注册过程，不计调用方原始字节和首次绘制。此处 fontTools 4.68 使用 Brotli 质量 7，其他编码设置会改变输入大小。
+在 macOS arm64、Aster FreeType 2.15 和相同分配器上运行 [source_test.c](source_test.c)。两种输入均来自同一份 Noto Sans，比较注册过程的堆增量，不计调用方原始字节和首次绘制。下方命令采用 fontTools 4.68.0 和 Brotli 1.2.1 的默认编码。
+
+| WOFF2 编码 | 文件字节 | 原版打开峰值 | XFont 打开峰值 | 原版常驻 | XFont 常驻 |
+|---|---:|---:|---:|---:|---:|
+| 默认 | 194,236 | 2,403,651 | 2,015,330 | 774,906 | 580,630 |
+| Brotli 质量 7 | 214,612 | 2,272,496 | 1,843,420 | 795,282 | 580,630 |
+
+两组常驻分配相同，较小的文件在打开时多用 171,910 字节。设备预算应分别核算下载、解码工作区和驻留成本。
 
 ```sh
 python3 tests/make_fonts.py build/fixtures --latin build/web/runtime/text-fixtures/app/NotoSans-Regular.ttf

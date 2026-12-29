@@ -38,8 +38,21 @@ static int width(XF_GlyphRun *r, XF_FontSet *set, const char *text) {
     return (int)xf_run_metrics(r).advance_x;
 }
 
+static void woff2_header(const char *dir,const char *name) {
+    Source w=input(dir,name);
+    XF_SourceInfo h;
+    CHECK(w.n>=48 && xf_font_header(w.bytes,48,w.n,0,&h)==XF_SOURCE_OK);
+    CHECK(h.container==XF_WOFF2 && h.sfnt_bytes>1);
+    uint64_t decoded=h.sfnt_bytes;
+    CHECK(xf_font_header(w.bytes,48,w.n,decoded-1,&h)==XF_SOURCE_LIMIT);
+    CHECK(xf_font_header(w.bytes,48,w.n,decoded,&h)==XF_SOURCE_OK && h.sfnt_bytes==decoded);
+    CHECK(xf_font_header(w.bytes,47,w.n,0,&h)==XF_SOURCE_INVALID);
+    CHECK(xf_font_header(w.bytes,48,w.n-1,0,&h)==XF_SOURCE_INVALID);
+    free(w.bytes);
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc==3);
+    CHECK(argc==3 || argc==4);
     XF_Limits limits={.input_bytes=2*1024*1024,.sfnt_bytes=2*1024*1024,.freetype_bytes=512*1024};
     Source vf=input(argv[1],"variable.ttf");
     XF_Face *face=NULL;
@@ -107,13 +120,8 @@ int main(int argc, char **argv) {
     xf_fonts_destroy(set);
     CHECK(xf_face_close(face));
     free(font.bytes);
-    XF_SourceInfo h;
-    Source w=input(argv[2],"AsterIcons-ttf.woff2");
-    CHECK(xf_font_header(w.bytes,48,w.n,1,&h)==XF_SOURCE_LIMIT);
-    CHECK(xf_font_header(w.bytes,48,w.n,65536,&h)==XF_SOURCE_OK && h.container==XF_WOFF2);
-    CHECK(xf_font_header(w.bytes,47,w.n,0,&h)==XF_SOURCE_INVALID);
-    CHECK(xf_font_header(w.bytes,48,w.n-1,0,&h)==XF_SOURCE_INVALID);
-    free(w.bytes);
+    if(argc==4)woff2_header(argv[1],argv[3]);
+    else woff2_header(argv[2],"AsterIcons-ttf.woff2");
     xf_run_destroy(a);xf_run_destroy(b);
     puts("Font ownership, budgets, short reads, failed reads, collection and container checks passed");
     return 0;

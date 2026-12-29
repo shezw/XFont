@@ -13,6 +13,8 @@ XFont 给 CX 和 C 程序提供字形编号、UTF-8 原文范围、26.6 定点�
 
 [接入与复现](integration/aster/README.md) 覆盖中文点餐、咖啡机、播放器和特效示例。动态文字使用 Aster 已有的 HarfBuzz 和 FreeType。构建时可为文案已知的应用补字、裁剪字体。在 28 个首屏和切页场景中，裁剪版均无缺字，与补齐相同符号的完整字体对照逐像素一致。中文点餐 React 版的字体资源从 16.39 MiB 降至 543 KiB。
 
+浏览器补丁提供按字素回退、表单语言、CSS OpenType 选项、可变字重和宽度、彩色字形、可选系统字体及延迟加载支持。XJS 与 Roman 的 [28 场跟踪记录](integration/aster/cache.csv) 中，短文本缓存优化后主塑形调用从 2,706 降至 1,934 次。[同字库 Release 实测](integration/aster/release.csv) 的实例堆峰值差中位数为 −9,488 B，macOS arm64 宿主剥离符号后增加 35,952 B。独立的增量编辑和竖排接口供宿主调用，Aster 仍负责 DOM 布局、双向分段与绘制。
+
 ## CX
 
 在应用的 `cx.toml` 中声明路径依赖 `xfont = { path = "../../libs/XFont" }`。完整示例见 [读取字体包](examples/label.cx)、[实时塑形](examples/live.cx) 和 [Roman 多语言样张](examples/specimen.cx)。
@@ -94,6 +96,14 @@ run.trim();
 
 `shaped_bytes` 为提交给主塑形器的字节数，包含重试，不含回退探测。`reused_glyphs` 为复用的字形数。用 `xfont-edit-check "$FONTS" build/fixtures 2500` 的固定输入对照全量排版，9 组共 22,500 次编辑的字形、簇标记、坐标、度量和光标结果相同。中文横排提交 84,060 / 2,426,046 字节，混排 183,407 / 6,444,594 字节。连续无空格的阿拉伯文和天城文样本没有可用的局部拼接点。这些计数只对应独立排版接口，Aster 的 DOM、双向分段和行布局由宿主负责。
 
+在 macOS arm64 的 Release 构建中，固定种子跑三轮 [edit.c](tests/edit.c)，每轮分别累加两种调用的进程 CPU 时间，取三轮中位数。下表每行对应 2,500 次编辑，两侧都启用可编辑模式。测试复用已打开的同一字体集合，先编辑再全量排版，计时排除结果核对、绘制和 DOM 更新。
+
+| 输入 | 增量编辑 | 全量重排 |
+|---|---:|---:|
+| 拉丁文与连字 | 120.4 ms | 243.3 ms |
+| 中文横排 | 56.5 ms | 159.5 ms |
+| 中文、拉丁文、表情与多文字系统混排 | 178.5 ms | 2,014.0 ms |
+
 ### 彩色字形
 
 `run.bitmap(i,image,palette: 0,foreground: 0x112233)` 返回 `XBitmap`。按 `stride` 字节换行。格式 1 是灰度遮罩，格式 4 是[预乘透明度的 BGRA](https://freetype.org/freetype2/docs/reference/ft2-basic_types.html#ft_pixel_mode)。像素借用到下次使用同一字体。调色板和前景色仅参与绘制。整段不透明度在合成时处理。
@@ -132,9 +142,9 @@ build/host/xfont-live NotoSans-Regular.ttf 'office'
 # 浏览器目标另需 ICU。测试用的合成字体由 fontTools 生成。
 cmake -S . -B build/unicode -DXFONT_BROWSER=ON -DXFONT_TOOLS=ON
 cmake --build build/unicode
-python3 tests/make_fonts.py build/fixtures
+python3 tests/make_fonts.py build/fixtures --latin "$FONTS/NotoSans-Regular.ttf"
 build/unicode/xfont-browser-check "$FONTS" build/fixtures
-build/unicode/xfont-face-check build/fixtures "$FONTS"
+build/unicode/xfont-face-check build/fixtures "$FONTS" latin.woff2
 build/unicode/xfont-color-check build/fixtures
 build/unicode/xfont-edit-check "$FONTS" build/fixtures
 build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf build/fixtures/layers.ttf
@@ -145,6 +155,8 @@ build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-
 ## 验证
 
 `cxc test . --release` 可单独执行。完整验证运行 `./verify.sh /path/to/fonts`，目录内放置 NotoSans-Regular.ttf、NotoNaskhArabic-Regular.ttf、NotoSansDevanagari-Regular.ttf 和 NotoSansCJKsc-Regular.otf。脚本需要 Clang 和 LLVM 工具。设置 `ROMAN_ROOT` 或在相邻目录放置 roman 后会额外生成多语言样张。
+
+加 `--browser` 会为同一套字体生成测试用的 WOFF2、字体集合、可变字体及两种彩色字体，同时运行 Release 与 ASan/UBSan 下的 C 和 CX 动态接口测试。需要 ICU、带 PNG 的 FreeType 和安装了 `fonttools[woff]` 的 Python。可用 `XFONT_TEST_PYTHON` 指定解释器，用 `XFONT_EDIT_ROUNDS` 指定每组编辑次数，默认 350。提供 `AsterIcons-ttf.woff2` 时额外验证该文件的容器头和容量边界。独立测试只读取 WOFF2 容器头，真实网页解码和字体切换由 [Aster 加载测试](integration/aster/loading.py) 覆盖。
 
 macOS arm64，HarfBuzz 14.4.0，FreeType 2.14.3。19 条输入、97 个字形的编号、簇、位置、轴承及 A8 覆盖逐项对照通过，涵盖拉丁连字、组合标记、阿拉伯文、天城文和中文。Release 与 ASan/UBSan 生成的资产逐字节一致。Cortex-M4 交叉编译 `-Oz` 的读取器与 C 接口 .text 为 1,720 B，另有 .ARM.exidx 272 B、.data 20 B，不含字库和最终链接开销。
 
