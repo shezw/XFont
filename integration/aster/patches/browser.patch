@@ -307,6 +307,22 @@
  void css_sparse_style_release(CssSparseStyle *);
  bool css_sparse_style_equal(const CssSparseStyle *,const CssSparseStyle *);
  #endif
+--- a/src/script/font_set.c
++++ b/src/script/font_set.c
+@@ -64,6 +64,13 @@
+         JSValue functions[2];
+         JSValue next=JS_NewPromiseCapability(ctx,functions);
+         if(JS_IsException(next))return next;
++#ifdef XJS_QJS_TAG_MASK
++        /* The XJS bridge returns unpinned capabilities. Native slots must
++         * keep both the promise and its resolver across I/O and GC. Their
++         * existing release paths drop these roots on settle/replace/close. */
++        JS_DupValue(ctx,next);
++        JS_DupValue(ctx,functions[0]);
++#endif
+         JS_FreeValue(ctx,s->font_ready);s->font_ready=next;
+         JS_FreeValue(ctx,functions[1]);s->font_resolve=functions[0];
+         if(JS_IsUndefined(s->font_set))s->font_set=JS_DupValue(ctx,argv[1]);
 --- a/src/text/font.c
 +++ b/src/text/font.c
 @@ -2,6 +2,13 @@
