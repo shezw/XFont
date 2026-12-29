@@ -1,0 +1,69 @@
+// XFont | X F O N T | 2026-12-29
+// @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com
+// Blend the same text in all three orientations. The font run owns placement.
+import xfont.browser;
+import roman;
+extern "C" include "stdio.h";
+
+priv u32[864*844] pixels;
+
+priv fn draw(XGlyphRun run, XFontSet fonts, str text, i32 x, i32 y, u32 ink, str orientation = "") {
+    let direction = orientation.len == 0 ? "ltr" : "ttb";
+    assert(run.shape(fonts,text,direction: direction,language: "zh-Hans",orientation: orientation),"shape");
+    assert(run.missing == 0,"missing glyph");
+    XPosition p;
+    XBitmap b;
+    i32 pen_x = x*64;
+    i32 pen_y = y*64;
+    for (usize i=0; i<run.count; i++) {
+        assert(run.position(i,p) && run.bitmap(i,b) && b.format == 1,"mask");
+        let left = ((pen_x+p.offset_x+32) >> 6)+b.left;
+        let top = ((pen_y-p.offset_y+32) >> 6)-b.top;
+        let w = b.width as <i32>;
+        let h = b.height as <i32>;
+        assert(left >= 0 && left+w <= 864 && top >= 0 && top+h <= 844,"column bounds");
+        let color = p.sideways() ? 0xff087c69u : ink;
+        for (i32 row=0; row<h; row++) {
+            let mask = b.pixels.ptr+(row as <usize>)*b.stride;
+            roman_ink_row(&pixels[(top+row)*864+left],null,mask as <u8*>,w,color);
+        }
+        pen_x += p.advance_x;
+        pen_y -= p.advance_y;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    assert(argc==3,"xfont-vertical latin.ttf cjk.otf");
+    XFontSet body;
+    XFontSet caption;
+    XGlyphRun run;
+    assert(body.open() && caption.open() && run.open(),"open");
+    defer body.close();
+    defer caption.close();
+    defer run.close();
+    assert(body.add(argv[1],40) && body.add(argv[2],40),"body");
+    assert(caption.add(argv[1],20) && caption.add(argv[2],20),"caption");
+    Roman canvas;
+    assert(canvas.attach(pixels,864,844,864),"canvas");
+    canvas.paint(0xfff7f5efu);
+    canvas.rect(0,0,864,108,0xff152e32u);
+    canvas.rect(288,108,288,736,0xffe7f2eau);
+    draw(run,body,"XFont",44,69,0xfff7f5efu);
+    draw(run,caption,"VERTICAL TYPE",195,66,0xffa9deccu);
+    draw(run,caption,"绿色字形已顺时针旋转 90°",576,66,0xffa9deccu);
+    draw(run,caption,"upright",110,164,0xff152e32u);
+    draw(run,caption,"mixed",403,164,0xff152e32u);
+    draw(run,caption,"sideways",677,164,0xff152e32u);
+    let sample = "春日，Coffee 2杯。";
+    draw(run,body,sample,144,205,0xff152e32u,"upright");
+    draw(run,body,sample,432,205,0xff152e32u,"mixed");
+    draw(run,body,sample,720,205,0xff152e32u,"sideways");
+    _ = printf("P6\n864 844\n255\n");
+    for (i32 i=0; i<864*844; i++) {
+        let p = pixels[i];
+        _ = putchar(((p >> 16) & 255u) as <i32>);
+        _ = putchar(((p >> 8) & 255u) as <i32>);
+        _ = putchar((p & 255u) as <i32>);
+    }
+    return 0;
+}

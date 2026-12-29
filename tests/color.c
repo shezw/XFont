@@ -35,6 +35,16 @@ static void compare(const char *path, int px, bool layered, bool real) {
             }
         }
         CHECK(!xf_run_bitmap(run,0,2,0,&b) && !b.pixels);
+        XF_Style turned={.direction=HB_DIRECTION_TTB,.orientation=XF_ORIENT_SIDEWAYS};
+        CHECK(xf_run_shape(run,set,"❤",3,0,3,&turned));
+        CHECK(xf_run_metrics(run).advance_y==-m.advance_x);
+        CHECK(xf_run_bitmap(run,0,0,0,&b) && b.format==XF_BGRA);
+        CHECK(b.width==w && b.height==w && b.left==0 && b.top==0);
+        for (size_t y=0;y<w;y++) for (size_t x=0;x<w;x++) {
+            const uint8_t *p=b.pixels+y*b.stride+x*4;
+            if (y<w/2) CHECK(!p[0] && !p[1] && p[2]==255 && p[3]==255);
+            else CHECK(p[0]==128 && !p[1] && !p[2] && p[3]==128);
+        }
         if (layered) {
             CHECK(xf_run_shape(run,set,"e",1,0,1,&style));
             CHECK(xf_run_bitmap(run,0,0,0x112233,&b));

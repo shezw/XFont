@@ -35,7 +35,7 @@ for config in host san; do
     out=build/$config
     cmake -S . -B "$out" -DXFONT_TOOLS=ON -DXFONT_BROWSER="$browser" -DCMAKE_BUILD_TYPE=Release \
         -DXFONT_CXC="$cx" -DXFONT_RUNTIME="$runtime" -DCMAKE_C_FLAGS="$flags" \
-        -DXFONT_COLRV1="$colrv1" -DXFONT_OTSVG="$otsvg"
+        -DXFONT_COLRV1="$colrv1" -DXFONT_OTSVG="$otsvg" -DXFONT_ROMAN="$roman"
     cmake --build "$out" --parallel 4
     pack=$out/xfont-pack
     check() {
@@ -72,6 +72,11 @@ for config in host san; do
         "$out/xfont-edit-check" "$fonts" "$fixtures" "${XFONT_EDIT_ROUNDS:-350}"
         "$out/xfont-browser" "$fonts/NotoSans-Regular.ttf" "$fonts/NotoSansCJKsc-Regular.otf" \
             "$fixtures/variable.ttf" "$fixtures/layers.ttf"
+        if [[ -f "$roman/src/roman.cx" ]]; then
+            cmake --build "$out" --target xfont-vertical
+            "$out/xfont-vertical" "$fonts/NotoSans-Regular.ttf" "$fonts/NotoSansCJKsc-Regular.otf" >"$out/vertical.ppm"
+            if [[ $config == san ]]; then cmp build/host/vertical.ppm "$out/vertical.ppm"; fi
+        fi
     fi
     for bad in '七' $'\300\200'; do
         printf '%s\n' "$bad" > "$out/bad.txt"
@@ -101,5 +106,8 @@ if [[ -f "$roman/src/roman.cx" ]]; then
     build/specimen build/{captions,latin,arabic,devanagari,chinese}.xfp >build/specimen.ppm
     if command -v ffmpeg >/dev/null; then
         ffmpeg -loglevel error -y -i build/specimen.ppm -frames:v 1 build/specimen.png
+        if [[ $browser == ON ]]; then
+            ffmpeg -loglevel error -y -i build/host/vertical.ppm -frames:v 1 build/vertical.png
+        fi
     fi
 fi

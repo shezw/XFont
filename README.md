@@ -76,9 +76,27 @@ fn inspect_line(const char* latin, const char* cjk) {
 }
 ```
 
-一个 `XFontSet` 可供多份结果顺序使用。每次 `shape` 或 `range` 替换当前结果，失败清空。绘制前保持字体集合存活。按视觉顺序读取的 `start` 和 `end` 是整行 UTF-8 字节范围，右端不包含在内。遇到缺字，`missing` 和 `degraded` 分别给出无字形和只能显示基本形式的簇数。传入 `features: "kern=0,liga=0"` 可控制整段特性。混排方向由宿主分段，再用 `range` 指定整行中的范围。可选 `ltr`、`rtl`、`ttb`、`btt`。竖排提供字形位移，行列布局和旋转由宿主决定。
+一个 `XFontSet` 可供多份结果顺序使用。每次 `shape` 或 `range` 替换当前结果，失败清空。绘制前保持字体集合存活。按视觉顺序读取的 `start` 和 `end` 是整行 UTF-8 字节范围，右端不包含在内。遇到缺字，`missing` 和 `degraded` 分别给出无字形和只能显示基本形式的簇数。传入 `features: "kern=0,liga=0"` 可控制整段特性。混排方向由宿主分段，再用 `range` 指定整行中的范围。可选 `ltr`、`rtl`、`ttb`、`btt`。
 
 `caret` 和 `hit` 使用沿行向右或向下递增的 26.6 坐标。连字优先读取 GDEF 光标位置，没有可用数据时在字素间均分。字形位置保留 HarfBuzz 的 Y 轴向上约定。`glyph` 返回的遮罩借用字体槽，下一次使用同一字体前应完成合成。
+
+### 竖排
+
+```cx
+assert(run.shape(fonts,"春日，Coffee 2杯。",direction: "ttb",orientation: "mixed"), "column");
+```
+
+`ttb`、`btt` 支持以下三种字形朝向。省略 `orientation` 时保留原有行为。
+
+| 朝向 | 排版结果 |
+|---|---|
+| `upright`（默认） | 使用字体的竖排替代字形和竖向间距 |
+| `mixed` | 依照 [Unicode 竖排方向](https://www.unicode.org/reports/tr50/) 逐字素判断。中文和标点取竖排形式，英文按横排保留字距和连字后顺时针旋转 90° |
+| `sideways` | 全段按横排塑形后顺时针旋转 90° |
+
+`position`、`bitmap` 和 `glyph` 已包含旋转。`p.sideways()` 仅用于识别朝向。向下为正的画布使用 `pen_y -= p.advance_y` 推进。旋转时临时分配一份目标位图，完成后释放原位图，不做插值。[CX 和 Roman 样张](examples/vertical.cx) 演示了三种朝向及绘制坐标。宿主负责列位置、断行和双向分段，Aster 网页的 CSS 竖排布局仍需宿主接入。
+
+C 调用方请将 `XF_Style` 零初始化，按需设置 `orientation`，并与新版静态库一起重新编译。CX 调用方请重新生成 C 代码。
 
 ### 文字编辑
 
@@ -94,7 +112,7 @@ run.trim();
 
 每次编辑仍会检查整行字素和文字系统，更新位置与光标。未改动的完整文字段只有在字体、脚本、边界和上下文相同时才会复用。编辑模式在两侧各为 HarfBuzz 保留最多 32 字节的完整码点上下文。单字体单脚本的长行还能在新旧结果都允许拼接、相邻字形一致的位置连接。不能确认时整段重排。
 
-`shaped_bytes` 为提交给主塑形器的字节数，包含重试，不含回退探测。`reused_glyphs` 为复用的字形数。用 `xfont-edit-check "$FONTS" build/fixtures 2500` 的固定输入对照全量排版，9 组共 22,500 次编辑的字形、簇标记、坐标、度量和光标结果相同。中文横排提交 84,060 / 2,426,046 字节，混排 183,407 / 6,444,594 字节。连续无空格的阿拉伯文和天城文样本没有可用的局部拼接点。这些计数只对应独立排版接口，Aster 的 DOM、双向分段和行布局由宿主负责。
+`shaped_bytes` 为提交给主塑形器的字节数，包含重试，不含回退探测。`reused_glyphs` 为复用的字形数。用 `xfont-edit-check "$FONTS" build/fixtures 2500` 的固定输入对照全量排版，12 组共 30,000 次编辑的字形、簇标记、坐标、度量和光标结果相同。中文横排提交 84,060 / 2,426,046 字节，混合文字横排 183,407 / 6,444,594 字节，混合文字竖排（从上至下）181,990 / 6,217,185 字节。连续无空格的阿拉伯文和天城文样本没有可用的局部拼接点。这些计数只对应独立排版接口，Aster 的 DOM、双向分段和行布局由宿主负责。
 
 在 macOS arm64 的 Release 构建中，固定种子跑三轮 [edit.c](tests/edit.c)，每轮分别累加两种调用的进程 CPU 时间，取三轮中位数。下表每行对应 2,500 次编辑，两侧都启用可编辑模式。测试复用已打开的同一字体集合，先编辑再全量排版，计时排除结果核对、绘制和 DOM 更新。
 
@@ -153,7 +171,7 @@ cmake --build build/host
 build/host/xfont-pack NotoSans-Regular.ttf 24 examples/labels.txt build/ui.xfp en '0123456789:.'
 build/host/xfont-live NotoSans-Regular.ttf 'office'
 
-# 浏览器目标另需 ICU。测试用的合成字体由 fontTools 生成。
+# 浏览器目标另需 ICU 63+ 和 HarfBuzz 4+。测试用的合成字体由 fontTools 生成。
 cmake -S . -B build/unicode -DXFONT_BROWSER=ON -DXFONT_TOOLS=ON
 cmake --build build/unicode
 python3 tests/make_fonts.py build/fixtures --latin "$FONTS/NotoSans-Regular.ttf"
@@ -162,6 +180,10 @@ build/unicode/xfont-face-check build/fixtures "$FONTS" latin.woff2
 build/unicode/xfont-color-check build/fixtures
 build/unicode/xfont-edit-check "$FONTS" build/fixtures
 build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf build/fixtures/layers.ttf
+
+# 同级有 roman 或配置了 -DXFONT_ROMAN=/path/to/roman 时可生成竖排样张
+cmake --build build/unicode --target xfont-vertical
+build/unicode/xfont-vertical "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" >build/vertical.ppm
 ```
 
 打包器输入为 UTF-8，每行一段，保留空格，忽略空行、合并重复段。最后两个参数为可选语言和独立字符。单包对应一个 face 的默认实例和一个整数像素字号。仅支持可栅格化的灰度轮廓字形，遇缺字或超限会拒绝打包。固定包保存 HarfBuzz 结果和去重后的遮罩，设备无需链接这两个宿主依赖。长文、大字集或许多字号需实测总资源成本。

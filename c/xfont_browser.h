@@ -34,6 +34,7 @@ typedef struct {
     size_t current, peak, instances; /* allocations charged to the FT library */
     uint64_t input, bytes_read;
 } XF_FaceUsage;
+enum { XF_ORIENT_UPRIGHT, XF_ORIENT_MIXED, XF_ORIENT_SIDEWAYS };
 typedef struct {
     hb_direction_t direction;
     hb_script_t script;
@@ -41,11 +42,13 @@ typedef struct {
     const hb_feature_t *features; /* global values for this style */
     unsigned count;
     bool editable;
+    uint8_t orientation; /* TTB and BTT only. Zero preserves native HarfBuzz placement. */
 } XF_Style;
 
 enum {
     XF_UNSAFE_BREAK=1, XF_UNSAFE_CONCAT=2,
-    XF_MISSING=4, XF_BASE_ONLY=8
+    XF_MISSING=4, XF_BASE_ONLY=8,
+    XF_SIDEWAYS=16 /* clockwise turn already applied to placement and borrowed pixels */
 };
 typedef struct {
     uint32_t face, id, start, end, flags;

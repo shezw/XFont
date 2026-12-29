@@ -28,6 +28,92 @@ static void check_stops(XF_GlyphRun *r, const char *text, const char *stops, boo
     }
 }
 
+static void mixed_vertical(XF_FontSet *set) {
+    XF_GlyphRun *h=xf_run_create(), *v=xf_run_create();
+    XF_Style latin={.direction=HB_DIRECTION_LTR};
+    XF_Style column={.direction=HB_DIRECTION_TTB,.orientation=XF_ORIENT_MIXED};
+    CHECK(h && v && xf_run_shape(h,set,"office",6,0,6,&latin));
+    const char line[]="中office、文";
+    CHECK(xf_run_shape(v,set,line,15,0,15,&column));
+    CHECK(!xf_run_metrics(v).missing && xf_run_metrics(v).count==7 && !xf_run_metrics(v).advance_x);
+    CHECK(!(xf_run_at(v,0)->flags&XF_SIDEWAYS) && !(xf_run_at(v,5)->flags&XF_SIDEWAYS));
+    CHECK(!(xf_run_at(v,6)->flags&XF_SIDEWAYS));
+    check_stops(v,line,"1001111111001001",false);
+    int64_t origin=0;
+    CHECK(xf_run_caret(v,3,&origin));
+    for (uint32_t i=0;i<=6;i++) {
+        int64_t a,b;
+        CHECK(xf_run_caret(h,i,&a) && xf_run_caret(v,i+3,&b) && b==origin+a);
+    }
+    for (unsigned i=0;i<4;i++) {
+        const XF_Position *a=xf_run_at(h,i), *b=xf_run_at(v,i+1);
+        CHECK(a && b && a->id==b->id && b->start==3+a->start && b->end==3+a->end);
+        CHECK((b->flags&XF_SIDEWAYS) && b->advance_y==-a->advance_x && b->offset_y==-a->offset_x);
+        XF_Bitmap source,rotated;
+        CHECK(xf_run_bitmap(h,i,0,0,&source) && source.format==XF_A8);
+        size_t n=source.stride*source.height;
+        uint8_t *snapshot=malloc(n);
+        CHECK(snapshot && n);
+        memcpy(snapshot,source.pixels,n);
+        CHECK(xf_run_bitmap(v,i+1,0,0,&rotated) && rotated.format==XF_A8);
+        CHECK(rotated.height==source.width && rotated.width==source.height &&
+              rotated.left==source.top-(int)source.height && rotated.top==-source.left);
+        for (size_t y=0;y<source.height;y++) for (size_t x=0;x<source.width;x++)
+            CHECK(snapshot[y*source.stride+x]==rotated.pixels[x*rotated.stride+source.height-1-y]);
+        XF_Glyph g;
+        CHECK(xf_run_raster(v,i+1,&g) && g.width==source.height && g.height==source.width);
+        for (size_t y=0;y<source.height;y++) for (size_t x=0;x<source.width;x++)
+            CHECK(snapshot[y*source.stride+x]==g.mask[x*g.width+source.height-1-y]);
+        free(snapshot);
+    }
+    CHECK(xf_run_shape(v,set,line,15,3,6,&column));
+    CHECK(xf_run_metrics(v).advance_y==-xf_run_metrics(h).advance_x && xf_run_at(v,1)->start==4);
+    /* Punctuation following a sideways run must still receive the CJK
+     * vertical substitutions. Compare against a native upright run. */
+    XF_Style upright={.direction=HB_DIRECTION_TTB};
+    const char pair[]="AV、。文";
+    CHECK(xf_run_shape(v,set,pair,sizeof pair-1,0,sizeof pair-1,&column));
+    CHECK(xf_run_metrics(v).count==5 && xf_run_shape(h,set,"、。文",9,0,9,&upright));
+    for (unsigned i=0;i<3;i++) {
+        const XF_Position *a=xf_run_at(h,i), *b=xf_run_at(v,i+2);
+        CHECK(a && b && !(b->flags&XF_SIDEWAYS) && a->face==b->face && a->id==b->id);
+        CHECK(a->advance_y==b->advance_y && a->offset_x==b->offset_x && a->offset_y==b->offset_y);
+    }
+    CHECK(xf_run_shape(h,set,"AV",2,0,2,&latin));
+    for (unsigned i=0;i<2;i++) {
+        const XF_Position *a=xf_run_at(h,i), *b=xf_run_at(v,i);
+        CHECK(a && b && b->id==a->id && b->advance_y==-a->advance_x && b->offset_y==-a->offset_x);
+    }
+    const char accented[]="e\xcc\x81";
+    CHECK(xf_run_shape(v,set,accented,3,0,3,&column));
+    CHECK((xf_run_at(v,0)->flags&XF_SIDEWAYS) && xf_run_at(v,0)->end==3);
+    const char keycap[]="1\xef\xb8\x8f\xe2\x83\xa3";
+    CHECK(xf_run_shape(v,set,keycap,7,0,7,&column));
+    for (size_t k=0;k<xf_run_metrics(v).count;k++) CHECK(!(xf_run_at(v,k)->flags&XF_SIDEWAYS));
+    column.direction=HB_DIRECTION_BTT;
+    latin.direction=HB_DIRECTION_RTL;
+    CHECK(xf_run_shape(h,set,"سلام",8,0,8,&latin));
+    CHECK(xf_run_shape(v,set,"سلام",8,0,8,&column));
+    CHECK(xf_run_metrics(v).advance_y==-xf_run_metrics(h).advance_x &&
+          xf_run_metrics(v).count==xf_run_metrics(h).count);
+    for (size_t i=0;i<xf_run_metrics(v).count;i++)
+        CHECK(xf_run_at(h,i)->id==xf_run_at(v,i)->id && (xf_run_at(v,i)->flags&XF_SIDEWAYS));
+    check_stops(v,"سلام","101010101",true);
+    column.direction=HB_DIRECTION_TTB;
+    column.orientation=XF_ORIENT_SIDEWAYS;
+    CHECK(xf_run_shape(v,set,"文",3,0,3,&column) && (xf_run_at(v,0)->flags&XF_SIDEWAYS));
+    column.direction=HB_DIRECTION_LTR;
+    CHECK(!xf_run_shape(v,set,"a",1,0,1,&column));
+    column.direction=HB_DIRECTION_TTB;
+    column.orientation=255;
+    CHECK(!xf_run_shape(v,set,"a",1,0,1,&column) && !xf_run_metrics(v).count);
+    XF_Glyph invalid={.width=2,.mask=(const uint8_t *)"x"};
+    CHECK(!xf_run_raster(v,0,&invalid) && !invalid.width && !invalid.mask);
+    xf_run_destroy(h);
+    xf_run_destroy(v);
+    puts("Vertical mixed orientation, ligatures, exact masks, enclosing marks and RTL carets OK");
+}
+
 static void compare_to_hb(XF_GlyphRun *r, XF_HB *font, const char *str, hb_direction_t dir,
                           hb_script_t script, const char *lang, uint32_t face) {
     hb_segment_properties_t props={dir,script,hb_language_from_string(lang,-1),NULL,NULL};
@@ -123,6 +209,7 @@ int main(int argc, char **argv) {
     check_stops(r,"骨、春","1001001001",false);
     CHECK(xf_run_caret(r,9,&x) && x==-xf_run_metrics(r).advance_y);
     for (unsigned i=0;i<3;i++) CHECK(xf_run_raster(r,i,&mask) && mask.width>0);
+    mixed_vertical(set);
     xf_run_trim(r);
     CHECK(!xf_run_at(r,0) && !xf_run_caret(r,0,&x));
     CHECK(xf_run_shape(r,set,"A",1,0,1,&en));

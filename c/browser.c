@@ -3,8 +3,10 @@
 #include "browser_internal.h"
 #include "xfont_color.h"
 #include <hb-ot.h>
+#include FT_BITMAP_H
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
 #include <unicode/utf8.h>
@@ -106,6 +108,22 @@ static bool split(XF_GlyphRun *r, const char *line, int32_t len, int32_t start,
     return ok;
 }
 
+/* Unicode TR50 assigns a single orientation to the entire grapheme. An
+ * enclosing mark (for example the keycap) overrides a rotated base. */
+static bool sideways(uint8_t mode, const uint32_t *cp, size_t n) {
+    if (mode!=XF_ORIENT_MIXED) return mode==XF_ORIENT_SIDEWAYS;
+    if (u_getIntPropertyValue((UChar32)cp[0],UCHAR_VERTICAL_ORIENTATION)!=U_VO_ROTATED)
+        return false;
+    for (size_t i=1;i<n;i++)
+        if (u_charType((UChar32)cp[i])==U_ENCLOSING_MARK) return false;
+    return true;
+}
+
+static hb_direction_t shape_direction(hb_direction_t direction, uint32_t flags) {
+    if (!(flags&XF_SIDEWAYS)) return direction;
+    return direction==HB_DIRECTION_TTB?HB_DIRECTION_LTR:HB_DIRECTION_RTL;
+}
+
 static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_Style *style) {
     XF_Cluster *c=&r->cells[at];
     int32_t begin=(int32_t)c->byte,end=(int32_t)c[1].byte;
@@ -117,7 +135,9 @@ static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_St
         U8_NEXT(line,i,end,value);
         cp[n++]=(uint32_t)value;
     }
-    hb_segment_properties_t props={style->direction,c->script,style->language,NULL,NULL};
+    if (sideways(style->orientation,cp,n)) c->flags|=XF_SIDEWAYS;
+    hb_segment_properties_t props={shape_direction(style->direction,c->flags),c->script,
+                                   style->language,NULL,NULL};
     XF_Match best=XF_MATCH_MISSING;
     bool ok=true;
     for (size_t i=0;i<r->fonts->count;i++) {
@@ -136,7 +156,7 @@ static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_St
         if (best==XF_MATCH_FULL) break;
     }
     if (cp!=stack) free(cp);
-    if (best==XF_MATCH_BASE) c->flags=XF_BASE_ONLY;
+    if (best==XF_MATCH_BASE) c->flags|=XF_BASE_ONLY;
     return ok;
 }
 
@@ -172,7 +192,7 @@ static void set_stops(XF_GlyphRun *r, size_t a, size_t z, int64_t left, int64_t 
                 size=1;
                 hb_ot_layout_get_ligature_carets(font,HB_DIRECTION_LTR,p->id,
                                                   (unsigned)step-1,&size,&x);
-                coord=left+p->offset_x+x;
+                coord=left+((p->flags&XF_SIDEWAYS)?-(int64_t)p->offset_y:p->offset_x)+x;
                 if (size!=1 || coord<last || coord>right) break;
             }
             r->cells[backward?z-step:a+step].caret=last=coord;
@@ -200,7 +220,8 @@ bool xf_browser_span(XF_GlyphRun *r, const char *line, int32_t len,
     hb_buffer_t *b=hb->buffer;
     const bool back=HB_DIRECTION_IS_BACKWARD(s->direction);
     hb_buffer_reset(b);
-    hb_buffer_set_direction(b,s->direction);
+    hb_direction_t direction=shape_direction(s->direction,first.flags);
+    hb_buffer_set_direction(b,direction);
     hb_buffer_set_script(b,first.script);
     hb_buffer_set_language(b,s->language?s->language:hb_language_from_string("und",-1));
     hb_buffer_set_cluster_level(b,HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
@@ -233,6 +254,14 @@ bool xf_browser_span(XF_GlyphRun *r, const char *line, int32_t len,
     if (!xf_browser_reserve(r,m->count+count)) return false;
     XF_Position *dst=r->positions+m->count;
     m->count+=count;
+    hb_position_t center=0;
+    if (first.flags&XF_SIDEWAYS) {
+        hb_tag_t tag=HB_OT_TAG_DEFAULT_SCRIPT;
+        unsigned n=1;
+        hb_ot_tags_from_script_and_language(first.script,s->language,&n,&tag,NULL,NULL);
+        hb_ot_layout_get_baseline_with_fallback(hb->font,HB_OT_LAYOUT_BASELINE_TAG_IDEO_EMBOX_CENTRAL,
+                                                 direction,tag,HB_OT_TAG_DEFAULT_LANGUAGE,&center);
+    }
     for (unsigned i=0;i<count;i++) {
         if (info[i].cluster<start-origin || info[i].cluster>=end-origin) return false;
         size_t at=cell_at(r,a,z,info[i].cluster+origin);
@@ -241,6 +270,18 @@ bool xf_browser_span(XF_GlyphRun *r, const char *line, int32_t len,
             .start=cells[at].byte, .flags=flags&(XF_UNSAFE_BREAK|XF_UNSAFE_CONCAT),
             .advance_x=pos[i].x_advance,.advance_y=pos[i].y_advance,
             .offset_x=pos[i].x_offset,.offset_y=pos[i].y_offset};
+        if (first.flags&XF_SIDEWAYS) {
+            /* Rotate the shaped horizontal span around its central baseline.
+             * HarfBuzz y is positive upwards, so (x,y) becomes (y,-x). */
+            int64_t x=(int64_t)pos[i].y_offset-center;
+            if (x<INT32_MIN || x>INT32_MAX || pos[i].x_advance==INT32_MIN ||
+                pos[i].x_offset==INT32_MIN) return false;
+            dst[i].advance_x=pos[i].y_advance;
+            dst[i].advance_y=-pos[i].x_advance;
+            dst[i].offset_x=(int32_t)x;
+            dst[i].offset_y=-pos[i].x_offset;
+            dst[i].flags|=XF_SIDEWAYS;
+        }
     }
     /* The following distinct logical cluster defines the half-open range,
      * regardless of which direction HarfBuzz used for its output. */
@@ -295,7 +336,7 @@ bool xf_browser_place(XF_GlyphRun *r,const char *line,int32_t len,size_t a,size_
         if (state&XF_BASE_ONLY) ++m->degraded;
         for (unsigned k=i;k<j;k++) dst[k].flags|=state;
         set_stops(r,begin,stop,left,vertical?-m->advance_y:m->advance_x,back,
-                  !vertical && j==i+1 ? hb->font : NULL,&dst[i]);
+                  (!vertical || (dst[i].flags&XF_SIDEWAYS)) && j==i+1 ? hb->font : NULL,&dst[i]);
         if (begin>a && stop==begin+1 && cells[begin].caret==cells[stop].caret &&
             (dst[i].flags&XF_UNSAFE_BREAK)) {
             int32_t offset=(int32_t)cells[begin].byte;
@@ -318,10 +359,6 @@ bool xf_browser_place(XF_GlyphRun *r,const char *line,int32_t len,size_t a,size_
     return xf_instance_ok(entry);
 }
 
-static bool compatible(XF_Cluster a, XF_Cluster b) {
-    return a.face==b.face && a.script==b.script;
-}
-
 static bool segment(XF_GlyphRun *r,const char *line,int32_t len,size_t a,size_t z,
                     const XF_Style *s,XF_Change *edit) {
     size_t first=r->metrics.count;
@@ -339,6 +376,8 @@ bool xf_run_shape(XF_GlyphRun *r, XF_FontSet *fonts, const char *line, size_t by
     reset(r);
     if (!fonts || !fonts->count || !line || bytes>INT_MAX || start>bytes ||
         length>bytes-start || !style || !HB_DIRECTION_IS_VALID(style->direction) ||
+        style->orientation>XF_ORIENT_SIDEWAYS ||
+        (style->orientation && !HB_DIRECTION_IS_VERTICAL(style->direction)) ||
         (style->count && !style->features)) return false;
     for (unsigned i=0;i<style->count;i++)
         if (style->features[i].start!=0 || style->features[i].end!=HB_FEATURE_GLOBAL_END)
@@ -376,14 +415,14 @@ bool xf_browser_prepare(XF_GlyphRun *r,XF_FontSet *fonts,const char *line,int32_
         while (left<right && left<n && b[left+1].byte<=edit->prefix &&
                b[left+1].byte==a[left+1].byte && b[left].script==a[left].script) {
             b[left].face=a[left].face;
-            b[left].flags=a[left].flags&XF_BASE_ONLY;
+            b[left].flags=a[left].flags&(XF_BASE_ONLY|XF_SIDEWAYS);
             ++left;
         }
         for (size_t j=n;right>left && j>left;--j,--right) {
             size_t tail=(size_t)len-b[right-1].byte;
             if (tail>edit->suffix || tail!=a[n].byte-a[j-1].byte || b[right-1].script!=a[j-1].script) break;
             b[right-1].face=a[j-1].face;
-            b[right-1].flags=a[j-1].flags&XF_BASE_ONLY;
+            b[right-1].flags=a[j-1].flags&(XF_BASE_ONLY|XF_SIDEWAYS);
         }
         edit->left_cells=left;
         edit->right_cells=right;
@@ -397,14 +436,14 @@ bool xf_browser_segments(XF_GlyphRun *r,const char *line,int32_t len,const XF_St
     if (HB_DIRECTION_IS_BACKWARD(style->direction)) {
         for (size_t z=r->cells_used;z;) {
             size_t a=z-1;
-            while (a && compatible(r->cells[a-1],r->cells[a])) --a;
+            while (a && xf_same_span(r->cells[a-1],r->cells[a])) --a;
             if (!segment(r,line,len,a,z,style,edit)) return false;
             z=a;
         }
     } else {
         for (size_t a=0;a<r->cells_used;) {
             size_t z=a+1;
-            while (z<r->cells_used && compatible(r->cells[a],r->cells[z])) ++z;
+            while (z<r->cells_used && xf_same_span(r->cells[a],r->cells[z])) ++z;
             if (!segment(r,line,len,a,z,style,edit)) return false;
             a=z;
         }
@@ -416,13 +455,62 @@ XF_Metrics xf_run_metrics(const XF_GlyphRun *r) { return r?r->metrics:(XF_Metric
 const XF_Position *xf_run_at(const XF_GlyphRun *r, size_t i) {
     return r && i<r->metrics.count ? r->positions+i : NULL;
 }
+
+/* Keep the ordinary borrowed-slot lifetime, including for fixed color
+ * strikes. A right-angle turn permutes pixels without filtering them. */
+static bool turn_bitmap(FT_Face face) {
+    FT_GlyphSlot slot=face->glyph;
+    FT_Bitmap *b=&slot->bitmap;
+    if (!b->rows || !b->width) return true;
+    unsigned unit=b->pixel_mode==FT_PIXEL_MODE_BGRA?4:1;
+    if ((unit==1 && b->pixel_mode!=FT_PIXEL_MODE_GRAY) || !b->buffer ||
+        b->pitch<=0 || b->width>(unsigned)b->pitch/unit || b->rows>SIZE_MAX/(size_t)b->pitch ||
+        b->rows>INT_MAX/unit || b->width>LONG_MAX/(b->rows*unit) ||
+        slot->bitmap_left==INT_MIN || slot->bitmap_top<INT_MIN+(int)b->rows ||
+        FT_GlyphSlot_Own_Bitmap(slot)) return false;
+    int pitch=(int)(b->rows*unit);
+    FT_Memory mem=face->memory;
+    uint8_t *dst=mem->alloc(mem,(long)pitch*b->width);
+    if (!dst) return false;
+    for (unsigned y=0;y<b->rows;y++) {
+        const uint8_t *src=b->buffer+(size_t)y*b->pitch;
+        size_t offset=(size_t)(b->rows-1-y)*unit;
+        if (unit==1) {
+            for (unsigned x=0;x<b->width;x++) dst[(size_t)x*pitch+offset]=src[x];
+        } else {
+            for (unsigned x=0;x<b->width;x++) memcpy(dst+(size_t)x*pitch+offset,src+x*4,4);
+        }
+    }
+    FT_Bitmap rotated=*b;
+    rotated.width=b->rows; rotated.rows=b->width;
+    rotated.pitch=pitch; rotated.buffer=dst;
+    int left=slot->bitmap_top-(int)b->rows;
+    slot->bitmap_top=-slot->bitmap_left;
+    slot->bitmap_left=left;
+    FT_Bitmap_Done(slot->library,b);
+    *b=rotated;
+    return true;
+}
+
 bool xf_run_raster(const XF_GlyphRun *r, size_t i, XF_Glyph *g) {
+    if (!g) return false;
+    *g=(XF_Glyph){0};
     const XF_Position *p=xf_run_at(r,i);
-    if (!p || !g) return false;
+    if (!p) return false;
     XF_Entry *entry=&r->fonts->faces[p->face];
     if (!xf_instance_begin(entry)) return false;
     bool raster=xf_hb_raster(entry->hb,p->id,g);
-    if (!xf_instance_ok(entry) || !raster) return false;
+    if (raster && (p->flags&XF_SIDEWAYS)) {
+        raster=turn_bitmap(entry->hb->face);
+        FT_GlyphSlot slot=entry->hb->face->glyph;
+        g->left=slot->bitmap_left; g->top=slot->bitmap_top;
+        g->width=slot->bitmap.width; g->height=slot->bitmap.rows;
+        g->mask=slot->bitmap.buffer;
+    }
+    if (!xf_instance_ok(entry) || !raster) {
+        *g=(XF_Glyph){0};
+        return false;
+    }
     g->cluster=p->start;
     g->advance=p->advance_x;
     g->offset_x=p->offset_x;
@@ -441,6 +529,7 @@ bool xf_run_bitmap(const XF_GlyphRun *r, size_t i, uint16_t palette,
     int size26=face->size->metrics.y_ppem*64;
     if (xf_fixed_color(face)) hb_font_get_scale(entry->hb->font,NULL,&size26);
     FT_Error e=xf_ft_paint_font(face,entry->hb->font,p->id,size26,false,palette,foreground);
+    if (!e && (p->flags&XF_SIDEWAYS) && !turn_bitmap(face)) e=FT_Err_Invalid_Glyph_Format;
     if (!xf_instance_ok(entry) || e) return false;
     FT_GlyphSlot slot=face->glyph;
     FT_Bitmap b=slot->bitmap;

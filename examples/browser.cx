@@ -41,6 +41,12 @@ fn main(i32 argc, char** argv) -> i32 {
     if run.count != 6 || !run.position(0,glyph) || glyph.start != 1 { return 12; }
     if run.shape(fonts,"abc",direction: "foo") || run.count != 0 || run.caret(0,&coord) { return 13; }
     if !run.shape(fonts,"骨春",direction: "ttb",language: "ja") || run.advance_y >= 0 { return 14; }
+    if !run.shape(fonts,"中office、文",direction: "ttb",orientation: "mixed",editable: true) { return 32; }
+    if run.count != 7 || !run.position(2,glyph) || !glyph.sideways() || glyph.end != 7 { return 33; }
+    if !run.bitmap(2,image) || !run.glyph(2,mask) || mask.width != image.width { return 34; }
+    if !run.edit(3,6,"CX") || !run.position(1,glyph) || !glyph.sideways() { return 35; }
+    if !run.position(3,glyph) || glyph.sideways() { return 36; }
+    if run.shape(fonts,"A",direction: "ttb",orientation: "mix") || run.count != 0 { return 37; }
     if argc > 3 {
         XFontFace source;
         XFontSet variable;

@@ -18,9 +18,9 @@ extern "C" fn xf_cx_run_close(void* run);
 extern "C" fn xf_cx_edit(void* run, usize start, usize remove, const u8* insert,
     usize bytes, usize* shaped, usize* reused, usize* count, usize* missing, usize* degraded,
     i64* dx, i64* dy, i32* ascent, i32* descent, i32* height) -> bool;
-extern "C" fn xf_cx_shape(void* run, void* fonts, const u8* line, usize len,
+extern "C" fn xf_cx_shape_oriented(void* run, void* fonts, const u8* line, usize len,
     usize start, usize bytes, const u8* dir, usize dir_len, const u8* lang, usize lang_len,
-    const u8* script, usize script_len, const u8* features, usize n, bool editable,
+    const u8* script, usize script_len, const u8* features, usize n, bool editable, u8 orientation,
     usize* count, usize* missing, usize* degraded, i64* dx, i64* dy,
     i32* ascent, i32* descent, i32* height) -> bool;
 extern "C" fn xf_cx_position(void* run, usize index, u32* face, u32* id, u32* start,
@@ -118,11 +118,14 @@ pub struct XPosition {
     u32 id;
     u32 start;        // inclusive UTF-8 byte
     u32 end;          // exclusive UTF-8 byte
-    u32 flags;        // unsafe break 1, unsafe concat 2, missing 4, base only 8
+    u32 flags;        // unsafe break 1, unsafe concat 2, missing 4, base only 8, sideways 16
     i32 advance_x;
     i32 advance_y;
     i32 offset_x;
     i32 offset_y;
+
+    // Positions and pixels already include the clockwise quarter turn.
+    fn sideways() -> bool { return (self.flags & 16) != 0; }
 }
 
 pub struct XGlyphRun {
@@ -171,18 +174,26 @@ pub struct XGlyphRun {
     }
 
     fn shape(XFontSet fonts, str text, str direction = "ltr", str language = "und",
-             str script = "", str features = "", bool editable = false) -> bool {
-        return self.range(fonts,text,0,text.len,direction,language,script,features,editable);
+             str script = "", str features = "", bool editable = false, str orientation = "") -> bool {
+        return self.range(fonts,text,0,text.len,direction,language,script,features,editable,orientation);
     }
 
     fn range(XFontSet fonts, str line, usize start, usize bytes, str direction = "ltr",
-             str language = "und", str script = "", str features = "", bool editable = false) -> bool {
+             str language = "und", str script = "", str features = "", bool editable = false,
+             str orientation = "") -> bool {
         self.clear();
+        u8 mode = 0;
+        if orientation.len != 0 {
+            if direction != "ttb" && direction != "btt" { return false; }
+            if orientation == "mixed" { mode = 1; }
+            else if orientation == "sideways" { mode = 2; }
+            else if orientation != "upright" { return false; }
+        }
         if let ctx = self.handle {
             if let faces = fonts.handle {
-                self.ready = xf_cx_shape(ctx,faces,line.ptr,line.len,start,bytes,
+                self.ready = xf_cx_shape_oriented(ctx,faces,line.ptr,line.len,start,bytes,
                     direction.ptr,direction.len,language.ptr,language.len,script.ptr,script.len,
-                    features.ptr,features.len,editable,&self.count,&self.missing,&self.degraded,
+                    features.ptr,features.len,editable,mode,&self.count,&self.missing,&self.degraded,
                     &self.advance_x,&self.advance_y,&self.ascent,&self.descent,&self.line_height);
                 if self.ready { self.shaped_bytes = bytes; }
             }

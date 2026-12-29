@@ -84,8 +84,8 @@ bool xf_browser_reuse(XF_GlyphRun *r,int32_t len,size_t a,size_t z,
         delta=len-(int)old->edit->bytes;
     } else return false;
     XF_Cluster c=old->cells[i];
-    if ((i && old->cells[i-1].script==c.script && old->cells[i-1].face==c.face) ||
-        (j<old->cells_used && old->cells[j].script==c.script && old->cells[j].face==c.face))
+    if ((i && xf_same_span(old->cells[i-1],c)) ||
+        (j<old->cells_used && xf_same_span(old->cells[j],c)))
         return false;
     Order order={old->positions,old->metrics.count,HB_DIRECTION_IS_BACKWARD(s->direction)};
     size_t lo=lower(order,old->cells[i].byte),hi=lower(order,old->cells[j].byte);
@@ -112,7 +112,7 @@ static bool uniform(const XF_GlyphRun *r,XF_Cluster first) {
     if (!r->cells_used) return false;
     for (size_t i=0;i<r->cells_used;i++) {
         XF_Cluster c=r->cells[i];
-        if (c.face!=first.face || c.script!=first.script || (c.flags&XF_BASE_ONLY)) return false;
+        if (!xf_same_span(c,first) || (c.flags&XF_BASE_ONLY)) return false;
     }
     return true;
 }

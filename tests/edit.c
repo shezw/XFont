@@ -67,12 +67,13 @@ static size_t boundary(const char *s,size_t n,size_t i) {
     return i;
 }
 static void edits(XF_FontSet *set,const char *lang,hb_direction_t dir,const char *sample,
-                  const char *choices[],size_t rounds,bool require_reuse) {
+                  const char *choices[],size_t rounds,bool require_reuse,unsigned orientation) {
     XF_GlyphRun *run=xf_run_create(), *ref=xf_run_create();
     CHECK(run && ref);
     hb_feature_t feature;
     CHECK(hb_feature_from_string("kern=1",-1,&feature));
     XF_Style style={.direction=dir,.editable=true,.language=hb_language_from_string(lang,-1),
+                    .orientation=orientation,
                     .features=&feature,.count=1};
     char src[8192]={0};
     for(int i=0;i<12;i++) strcat(src,sample);
@@ -148,15 +149,18 @@ int main(int argc,char **argv) {
     const char *ar[]={"ل","ا","لا","م","ب","س","ُ","","ت",NULL};
     const char *hi[]={"क","न","्","ि","क्ष","ा","त","","म",NULL};
     const char *mix[]={"A","字","🇨🇳","👩‍💻","❤","️","é","क्ष","لا","",NULL};
-    edits(set,"en",HB_DIRECTION_LTR,"AV office efficient Ta ffi ",latin,rounds,true);
-    edits(set,"zh",HB_DIRECTION_LTR,"深圳市南山区中文菜单一杯咖啡",han,rounds,true);
-    edits(set,"ja",HB_DIRECTION_TTB,"骨直返令春東京中文直書日本語",han,rounds,true);
-    edits(set,"ar",HB_DIRECTION_RTL,"سلامعليكمالكلامالعربي",ar,rounds,false);
-    edits(set,"hi",HB_DIRECTION_LTR,"प्रकाशनमस्तेभारतकमलमित्र",hi,rounds,false);
-    edits(set,"und",HB_DIRECTION_LTR,"office中文👩‍💻",mix,rounds,true);
-    edits(set,"ar",HB_DIRECTION_RTL,"اللغة العربية من اليمين إلى اليسار ",ar,rounds,true);
-    edits(set,"hi",HB_DIRECTION_LTR,"प्रकाश नमस्ते भारत कमल मित्र ",hi,rounds,true);
-    edits(set,"zh",HB_DIRECTION_BTT,"中文竖排自下而上从左向右十二",han,rounds,true);
+    edits(set,"en",HB_DIRECTION_LTR,"AV office efficient Ta ffi ",latin,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"zh",HB_DIRECTION_LTR,"深圳市南山区中文菜单一杯咖啡",han,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"ja",HB_DIRECTION_TTB,"骨直返令春東京中文直書日本語",han,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"ar",HB_DIRECTION_RTL,"سلامعليكمالكلامالعربي",ar,rounds,false,XF_ORIENT_UPRIGHT);
+    edits(set,"hi",HB_DIRECTION_LTR,"प्रकाशनमस्तेभारतकमलमित्र",hi,rounds,false,XF_ORIENT_UPRIGHT);
+    edits(set,"und",HB_DIRECTION_LTR,"office中文👩‍💻",mix,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"ar",HB_DIRECTION_RTL,"اللغة العربية من اليمين إلى اليسار ",ar,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"hi",HB_DIRECTION_LTR,"प्रकाश नमस्ते भारत कमल मित्र ",hi,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"zh",HB_DIRECTION_BTT,"中文竖排自下而上从左向右十二",han,rounds,true,XF_ORIENT_UPRIGHT);
+    edits(set,"und",HB_DIRECTION_TTB,"中文office、咖啡€42",mix,rounds,true,XF_ORIENT_MIXED);
+    edits(set,"und",HB_DIRECTION_BTT,"سلام你好小杯",mix,rounds,true,XF_ORIENT_MIXED);
+    edits(set,"en",HB_DIRECTION_TTB,"office AVATAR efficient Ta ",latin,rounds,true,XF_ORIENT_SIDEWAYS);
     xf_fonts_destroy(set);
     puts("All edits matched full shaping, including positions, cluster flags, carets and hit tests");
     return 0;

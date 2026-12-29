@@ -62,16 +62,16 @@ bool xf_cx_edit(void *run,size_t start,size_t remove,const uint8_t *insert,size_
     return true;
 }
 
-bool xf_cx_shape(void *run, void *set, const uint8_t *utf8, size_t len,
+bool xf_cx_shape_oriented(void *run, void *set, const uint8_t *utf8, size_t len,
                  size_t start, size_t bytes, const uint8_t *dir, size_t dir_len,
                  const uint8_t *lang, size_t lang_len, const uint8_t *script, size_t script_len,
-                 const uint8_t *features, size_t n, bool editable, size_t *count,
+                 const uint8_t *features, size_t n, bool editable, uint8_t orientation, size_t *count,
                  size_t *missing, size_t *degraded, int64_t *dx, int64_t *dy,
                  int32_t *ascent, int32_t *descent, int32_t *height) {
     if (dir_len!=3 || lang_len>INT_MAX || (script_len && script_len!=4) || n>INT_MAX) return false;
     hb_direction_t d=hb_direction_from_string((const char *)dir,3);
     if (!HB_DIRECTION_IS_VALID(d) || memcmp(dir,hb_direction_to_string(d),3)) return false;
-    XF_Style s={.direction=d,.editable=editable};
+    XF_Style s={.direction=d,.editable=editable,.orientation=orientation};
     if (lang_len) s.language=hb_language_from_string((const char *)lang,(int)lang_len);
     if (script_len) s.script=hb_script_from_string((const char *)script,4);
     hb_feature_t items[32];

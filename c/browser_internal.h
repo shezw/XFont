@@ -24,6 +24,10 @@ typedef struct {
     int64_t caret;
 } XF_Cluster;
 
+static inline bool xf_same_span(XF_Cluster a, XF_Cluster b) {
+    return a.face==b.face && a.script==b.script && !((a.flags^b.flags)&XF_SIDEWAYS);
+}
+
 struct XF_GlyphRun {
     XF_FontSet *fonts;
     XF_Position *positions;
