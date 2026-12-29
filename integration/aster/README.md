@@ -37,6 +37,8 @@ export ASTER="$PWD/build/aster-browser"
 
 `browser.py --fixtures build/fixtures` 比较 20、40 和 60 px 的分层字体与 40 px 位图字体的整帧输出，同时验证半透明叠加和同页交替前景色。只需要灰度时，配置 `-DXFONT_COLOR=OFF` 并为该测试添加 `--no-color`。
 
+加 `-DXFONT_COLRV1=ON` 时使用 Aster 自带的 HarfBuzz Raster 和原有分配器，保留 `XFONT_COLOR=ON`。在跟踪构建的 `browser.py` 命令加 `--fixtures build/fixtures --colrv1`，会检查渐变方向、平移边界和颜色缓存。默认不编入此绘制器。macOS arm64 Release 的同一组 XJS 宿主对象，仅更换绘制器和 HarfBuzz 后，`__TEXT` 增加 180,224 B，可执行文件从 9,000,824 B 变为 9,274,072 B。实际目标需重新链接测量。
+
 ### 缓存预算
 
 短文本缓存最多保留 32 字节 UTF-8 输入，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界、可变字体和显式 OpenType 设置。每次最多查 4 个相邻槽，满时淘汰其中最久未使用的一条。

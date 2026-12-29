@@ -5,6 +5,7 @@ import struct
 import zlib
 from fontTools.colorLib.builder import buildCOLR, buildCPAL
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables.otTables import PaintFormat
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 
 
@@ -29,6 +30,22 @@ def make_color(directory, box):
         f["CPAL"]=buildCPAL([[(1.,0.,0.,1.), (0.,0.,1.,0.5)],
                              [(0.,1.,0.,1.), (0.,0.,1.,0.5)]])
         f.save(directory/"layers.ttf")
+        # An opaque -> half-transparent gradient and a translated foreground
+        # glyph share a font with a plain outline. No platform fonts needed.
+        f["glyf"]["woman"] = box(0,0,600,600)
+        colors = {"Extend": 0, "ColorStop": [(0.,0,1.), (1.,1,1.)]}
+        gradient = dict(Format=PaintFormat.PaintLinearGradient, ColorLine=colors,
+                        x0=0,y0=0,x1=600,y1=0,x2=0,y2=600)
+        fill = dict(Format=PaintFormat.PaintSolid, PaletteIndex=0xFFFF, Alpha=1.)
+        def clip(paint):
+            return dict(Format=PaintFormat.PaintGlyph, Glyph="woman", Paint=paint)
+        translated = dict(Format=PaintFormat.PaintTranslate, dx=-200, dy=100, Paint=clip(fill))
+        vertical = dict(gradient,x1=0,y1=600,x2=-600,y2=0)
+        f["COLR"] = buildCOLR({"heart":clip(gradient), "e":translated,
+                               "laptop":clip(vertical)}, version=1,
+                              clipBoxes={"heart":(0,0,600,600), "e":(-200,100,400,700),
+                                         "laptop":(0,0,600,600)})
+        f.save(directory/"paint.ttf")
     with TTFont(directory/"base.ttf", recalcTimestamp=False) as f:
         # One 40 ppem strike, CBDT format 17, CBLC index subtable format 1.
         gid=f.getGlyphID("heart")

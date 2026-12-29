@@ -38,7 +38,7 @@ if src.name == "layout.c":
 elif src.name == "raster.c":
     edit("    bool embolden=glyph->bold;", "    if (error) return aster_text_error(t,ASTER_CORRUPT);",
          """#ifdef ASTER_XFONT_COLOR
-    FT_Error error = xf_ft_paint(face,glyph->glyph,raster_size,glyph->bold,0,foreground);
+    FT_Error error = xf_ft_paint_font(face,af->hb,glyph->glyph,raster_size,glyph->bold,0,foreground);
 #else
     FT_Error error = xf_ft_render(face,glyph->glyph,raster_size,glyph->bold);
 #endif

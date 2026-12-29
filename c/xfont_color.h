@@ -17,4 +17,6 @@ void xf_hb_fixed_size(hb_font_t *, int32_t size26);
  * opaque 0xRRGGBB, for CPAL's foreground entry. Apply opacity at blend time. */
 FT_Error xf_ft_paint(FT_Face, uint32_t id, int32_t size26, bool bold,
                      uint16_t palette, uint32_t foreground);
+FT_Error xf_ft_paint_font(FT_Face, hb_font_t *, uint32_t id, int32_t size26, bool bold,
+                          uint16_t palette, uint32_t foreground);
 #endif

@@ -5,6 +5,32 @@
 #include FT_BITMAP_H
 #include FT_COLOR_H
 #include FT_TRUETYPE_TABLES_H
+#ifdef XF_COLRV1
+#include "paint.h"
+
+/* Keep the same borrowed-slot lifetime for every paint backend. Loading the
+ * outline clears the previous bitmap and restores the base glyph metrics. */
+FT_Error xf_paint_buffer(FT_Face f, uint32_t id, int left, int top, unsigned w, unsigned h) {
+    if (!xf_paint_bounds(w,h)) return FT_Err_Invalid_Pixel_Size;
+    FT_Error e=FT_Load_Glyph(f,id,FT_LOAD_NO_HINTING|FT_LOAD_NO_BITMAP);
+    if (e) return e;
+    FT_GlyphSlot slot=f->glyph;
+    if (slot->format!=FT_GLYPH_FORMAT_OUTLINE || slot->bitmap.buffer)
+        return FT_Err_Invalid_Glyph_Format;
+    slot->format=FT_GLYPH_FORMAT_BITMAP;
+    FT_Bitmap_Init(&slot->bitmap);
+    e=FT_GlyphSlot_Own_Bitmap(slot);
+    if (e) return e;
+    FT_Memory mem=f->memory;
+    uint8_t *pixels=mem->alloc(mem,(long)w*h*4);
+    if (!pixels) return FT_Err_Out_Of_Memory;
+    slot->bitmap=(FT_Bitmap){.width=w,.rows=h,.pitch=(int)(w*4),.buffer=pixels,
+                             .pixel_mode=FT_PIXEL_MODE_BGRA,.num_grays=256};
+    slot->bitmap_left=left;
+    slot->bitmap_top=top;
+    return FT_Err_Ok;
+}
+#endif
 
 XF_DesignMetrics xf_ft_line_units(FT_Face f) {
     const TT_Header *head=FT_Get_Sfnt_Table(f,FT_SFNT_HEAD);
@@ -82,6 +108,12 @@ static FT_Error resize_strike(FT_Face face, int size26) {
 
 FT_Error xf_ft_paint(FT_Face f, uint32_t id, int32_t size26, bool bold,
                      uint16_t palette, uint32_t foreground) {
+    return xf_ft_paint_font(f,NULL,id,size26,bold,palette,foreground);
+}
+
+FT_Error xf_ft_paint_font(FT_Face f, hb_font_t *font, uint32_t id, int32_t size26, bool bold,
+                          uint16_t palette, uint32_t foreground) {
+    (void)font;
     if (!f || size26<=0) return FT_Err_Invalid_Argument;
     if (!FT_HAS_COLOR(f) || (size26<64 && !xf_fixed_color(f)))
         return palette?FT_Err_Invalid_Argument:xf_ft_render(f,id,size26,bold);
@@ -94,6 +126,12 @@ FT_Error xf_ft_paint(FT_Face f, uint32_t id, int32_t size26, bool bold,
             (uint8_t)foreground,(uint8_t)(foreground>>8),(uint8_t)(foreground>>16),255});
         if (e) return e;
     } else if (palette) return FT_Err_Invalid_Argument;
+#ifdef XF_COLRV1
+    if (data.num_palettes) {
+        e=xf_colrv1(f,font,id,size26,palette,foreground);
+        if (e!=FT_Err_Unimplemented_Feature) return e;
+    }
+#endif
     e=FT_Load_Glyph(f,id,FT_LOAD_COLOR|FT_LOAD_RENDER|FT_LOAD_NO_HINTING);
     if (e) return e;
     if (xf_fixed_color(f)) return resize_strike(f,size26);

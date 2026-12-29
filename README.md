@@ -108,7 +108,11 @@ run.trim();
 
 `run.bitmap(i,image,palette: 0,foreground: 0x112233)` 返回 `XBitmap`。按 `stride` 字节换行。格式 1 是灰度遮罩，格式 4 是[预乘透明度的 BGRA](https://freetype.org/freetype2/docs/reference/ft2-basic_types.html#ft_pixel_mode)。像素借用到下次使用同一字体。调色板和前景色仅参与绘制。整段不透明度在合成时处理。
 
-支持 COLR v0/CPAL，位图依赖 FreeType 启用对应解码器，例如 CBDT 和 sbix 的 PNG。固定字号优先选择不小于目标的最小位图，超出时用最大档，按目标字号重新采样。位置始终使用请求字号，缩放后的单边上限为 8,192 像素。仅含 COLR v1 绘图树或 SVG 的字形尚无专用绘制器。独立 XFP1 包仍为灰度。
+支持 COLR v0/CPAL，位图依赖 FreeType 启用对应解码器，例如 CBDT 和 sbix 的 PNG。固定字号优先选择不小于目标的最小位图，超出时用最大档，按目标字号重新采样。位置始终使用请求字号，缩放后的单边上限为 8,192 像素。独立 XFP1 包仍为灰度。
+
+启用 `XFONT_BROWSER` 后可加 `-DXFONT_COLRV1=ON`，需要 [HarfBuzz Raster](https://harfbuzz.github.io/harfbuzz-hb-raster.html) 14.2 或更高版本。绘制沿用同一个字体的轴坐标，处理 [COLR v1](https://learn.microsoft.com/en-us/typography/opentype/spec/colr) 渐变、变换、调色板和前景色。绘制前要求输出单边不超过 4,096 像素且总计不超过 4,194,304 像素。独立模式的 `max_ft` 只限制 FreeType 分配，HarfBuzz 内部临时图层另计。
+
+把 `XFONT_TEST_COLRV1` 设为 [Noto COLRv1](https://github.com/googlefonts/noto-emoji/tree/v2.047/fonts) 文件路径后运行 `./verify.sh "$FONTS" --browser`。测试检查横向和纵向渐变、负边距、前景色、调色板切换及超限后的恢复。另在 32 px 遍历 Noto 2.047 的 3,845 个和 2.055 的 4,012 个彩色绘图记录，均生成可见的预乘像素。这个遍历只检查输出非空和通道范围。
 
 ### 字体来源与实例
 

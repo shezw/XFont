@@ -22,7 +22,7 @@ def check(test, message):
         raise RuntimeError(message)
 
 
-def run(driver, fonts, work, fixtures=None, variable_cjk=None, color=True):
+def run(driver, fonts, work, fixtures=None, variable_cjk=None, color=True, colrv1=False):
     app = work / "app"
     app.mkdir()
     for name in (LATIN, CJK):
@@ -266,6 +266,26 @@ console.log("xfont-cssom-ok");
         check(counts[0xffff7f7f]==288 and counts[0xffbfbfff]==288,
               f"opacity applied incorrectly {counts.most_common(4)}")
         print("COLR, CBDT, strike scaling, foreground colors and alpha passed")
+        if colrv1:
+            shutil.copyfile(fixtures/"paint.ttf",app/"paint.ttf")
+            css=("@font-face{font-family:Paint;src:url('paint.ttf')}"
+                 "body{font-family:Paint;font-size:40px;padding-left:12px}")
+            frame,ids=render("paint-gradient","❤",extra=css)
+            ink=pixels(frame)
+            ink.pop(0xffffffff,None)
+            check(ids==[3] and len(ink)==24 and set(ink.values())=={24},
+                  f"unexpected COLR v1 gradient {ink.most_common(5)}, glyphs {ids}")
+            frame,_=render("paint-upright","💻",extra=css)
+            ink=[v for (v,) in iter_unpack("<I",frame) if v!=0xffffffff]
+            check(len(ink)==24*24 and (ink[0]&255)>230 and (ink[-1]&255)<28,
+                  "upward gradient drawn upside down")
+            frame,_=render("paint-transform",
+                           "<span style='color:#112233'>e</span><span style='color:#cc8800'>e</span>"
+                           "<span style='color:#112233'>e</span>",extra=css)
+            ink=pixels(frame)
+            check(ink[0xff112233]==1152 and ink[0xffcc8800]==576,
+                  f"translated COLR v1 glyph clipped or reused the wrong ink {ink.most_common(5)}")
+            print("COLR v1 gradient, translated foreground and ink cache passed")
     if variable_cjk:
         shutil.copyfile(variable_cjk, app/"real.ttf")
         family=("@font-face{font-family:Real;src:url('real.ttf');font-weight:100 900}"
@@ -288,10 +308,13 @@ if __name__ == "__main__":
     parser.add_argument("--fixtures", type=Path, help="directory created by tests/make_fonts.py")
     parser.add_argument("--variable-cjk", type=Path, help="optional NotoSansCJKsc-VF.ttf")
     parser.add_argument("--no-color", action="store_true", help="XFONT_COLOR=OFF build")
+    parser.add_argument("--colrv1", action="store_true", help="require XFONT_COLRV1 and paint.ttf")
     args = parser.parse_args()
+    if args.colrv1 and (not args.fixtures or args.no_color):
+        parser.error("--colrv1 needs --fixtures and a color build")
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk, not args.no_color)
+        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1)
     else:
         with tempfile.TemporaryDirectory() as root:
-            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk, not args.no_color)
+            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk, not args.no_color, args.colrv1)

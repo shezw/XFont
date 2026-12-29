@@ -14,7 +14,9 @@ case "${2:-}" in
     *) echo "Usage: ./verify.sh FONTS [--browser]" >&2; exit 2 ;;
 esac
 mkdir -p build
+colrv1=OFF
 if [[ $browser == ON ]]; then
+    if [[ -n ${XFONT_TEST_COLRV1:-} ]]; then colrv1=ON; fi
     fixtures="$root/build/check-fonts"
     "${XFONT_TEST_PYTHON:-python3}" tests/make_fonts.py "$fixtures" --latin "$fonts/NotoSans-Regular.ttf"
 fi
@@ -30,7 +32,7 @@ for config in host san; do
     if [[ $config == san ]]; then flags="$san"; fi
     out=build/$config
     cmake -S . -B "$out" -DXFONT_TOOLS=ON -DXFONT_BROWSER="$browser" -DCMAKE_BUILD_TYPE=Release \
-        -DXFONT_CXC="$cx" -DXFONT_RUNTIME="$runtime" -DCMAKE_C_FLAGS="$flags"
+        -DXFONT_CXC="$cx" -DXFONT_RUNTIME="$runtime" -DCMAKE_C_FLAGS="$flags" -DXFONT_COLRV1="$colrv1"
     cmake --build "$out" --parallel 4
     pack=$out/xfont-pack
     check() {
@@ -54,7 +56,11 @@ for config in host san; do
         if [[ -f "$fonts/AsterIcons-ttf.woff2" ]]; then
             "$out/xfont-face-check" "$fixtures" "$fonts"
         fi
-        "$out/xfont-color-check" "$fixtures"
+        if [[ $colrv1 == ON ]]; then
+            "$out/xfont-color-check" "$fixtures" --noto-colr "$XFONT_TEST_COLRV1"
+        else
+            "$out/xfont-color-check" "$fixtures"
+        fi
         "$out/xfont-edit-check" "$fonts" "$fixtures" "${XFONT_EDIT_ROUNDS:-350}"
         "$out/xfont-browser" "$fonts/NotoSans-Regular.ttf" "$fonts/NotoSansCJKsc-Regular.otf" \
             "$fixtures/variable.ttf" "$fixtures/layers.ttf"

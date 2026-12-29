@@ -440,7 +440,7 @@ bool xf_run_bitmap(const XF_GlyphRun *r, size_t i, uint16_t palette,
     FT_Face face=entry->hb->face;
     int size26=face->size->metrics.y_ppem*64;
     if (xf_fixed_color(face)) hb_font_get_scale(entry->hb->font,NULL,&size26);
-    FT_Error e=xf_ft_paint(face,p->id,size26,false,palette,foreground);
+    FT_Error e=xf_ft_paint_font(face,entry->hb->font,p->id,size26,false,palette,foreground);
     if (!xf_instance_ok(entry) || e) return false;
     FT_GlyphSlot slot=face->glyph;
     FT_Bitmap b=slot->bitmap;
