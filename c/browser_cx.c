@@ -41,7 +41,26 @@ uint32_t xf_cx_local(void *p,const uint8_t *name,size_t n,uint32_t px,size_t inp
     return xf_fonts_load_local(p,(const char *)name,n,px,(XF_Limits){input,sfnt,heap});
 }
 void *xf_cx_run(void) { return xf_run_create(); }
+void xf_cx_run_trim(void *p) { xf_run_trim(p); }
 void xf_cx_run_close(void *p) { xf_run_destroy(p); }
+
+static void metrics(void *run,size_t *count,size_t *missing,size_t *degraded,
+                    int64_t *dx,int64_t *dy,int32_t *ascent,int32_t *descent,int32_t *height) {
+    XF_Metrics m=xf_run_metrics(run);
+    *count=m.count; *missing=m.missing; *degraded=m.degraded;
+    *dx=m.advance_x; *dy=m.advance_y;
+    *ascent=m.ascent; *descent=m.descent; *height=m.line_height;
+}
+
+bool xf_cx_edit(void *run,size_t start,size_t remove,const uint8_t *insert,size_t bytes,
+                size_t *shaped,size_t *reused,size_t *count,size_t *missing,size_t *degraded,
+                int64_t *dx,int64_t *dy,int32_t *ascent,int32_t *descent,int32_t *height) {
+    XF_EditStats stats;
+    if (!xf_run_edit(run,start,remove,(const char *)insert,bytes,&stats)) return false;
+    *shaped=stats.shaped_bytes; *reused=stats.reused_glyphs;
+    metrics(run,count,missing,degraded,dx,dy,ascent,descent,height);
+    return true;
+}
 
 bool xf_cx_shape(void *run, void *set, const uint8_t *utf8, size_t len,
                  size_t start, size_t bytes, const uint8_t *dir, size_t dir_len,
@@ -67,10 +86,7 @@ bool xf_cx_shape(void *run, void *set, const uint8_t *utf8, size_t len,
     }
     s.features=items;
     if (!xf_run_shape(run,set,(const char *)utf8,len,start,bytes,&s)) return false;
-    XF_Metrics m=xf_run_metrics(run);
-    *count=m.count; *missing=m.missing; *degraded=m.degraded;
-    *dx=m.advance_x; *dy=m.advance_y;
-    *ascent=m.ascent; *descent=m.descent; *height=m.line_height;
+    metrics(run,count,missing,degraded,dx,dy,ascent,descent,height);
     return true;
 }
 

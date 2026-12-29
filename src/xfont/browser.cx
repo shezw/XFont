@@ -13,7 +13,11 @@ extern "C" fn xf_cx_set_close(void* set);
 extern "C" fn xf_cx_add(void* set, const char* path, u32 px) -> u32;
 extern "C" fn xf_cx_local(void* set, const u8* name, usize n, u32 px, usize input, usize sfnt, usize heap) -> u32;
 extern "C" fn xf_cx_run() -> void*?;
+extern "C" fn xf_cx_run_trim(void* run);
 extern "C" fn xf_cx_run_close(void* run);
+extern "C" fn xf_cx_edit(void* run, usize start, usize remove, const u8* insert,
+    usize bytes, usize* shaped, usize* reused, usize* count, usize* missing, usize* degraded,
+    i64* dx, i64* dy, i32* ascent, i32* descent, i32* height) -> bool;
 extern "C" fn xf_cx_shape(void* run, void* fonts, const u8* line, usize len,
     usize start, usize bytes, const u8* dir, usize dir_len, const u8* lang, usize lang_len,
     const u8* script, usize script_len, const u8* features, usize n, bool editable,
@@ -132,6 +136,8 @@ pub struct XGlyphRun {
     ro i32 ascent;
     ro i32 descent;
     ro i32 line_height;
+    ro usize shaped_bytes;
+    ro usize reused_glyphs;
 
     fn open() -> bool {
         if self.handle != null { return false; }
@@ -149,6 +155,13 @@ pub struct XGlyphRun {
         self.ascent = 0;
         self.descent = 0;
         self.line_height = 0;
+        self.shaped_bytes = 0;
+        self.reused_glyphs = 0;
+    }
+
+    fn trim() {
+        if let ctx = self.handle { xf_cx_run_trim(ctx); }
+        self.clear();
     }
 
     fn close() {
@@ -171,9 +184,21 @@ pub struct XGlyphRun {
                     direction.ptr,direction.len,language.ptr,language.len,script.ptr,script.len,
                     features.ptr,features.len,editable,&self.count,&self.missing,&self.degraded,
                     &self.advance_x,&self.advance_y,&self.ascent,&self.descent,&self.line_height);
+                if self.ready { self.shaped_bytes = bytes; }
             }
         }
         return self.ready;
+    }
+
+    // Requires shape(...,editable: true). A failed replacement leaves the line intact.
+    fn edit(usize start, usize remove_bytes, str replacement) -> bool {
+        if !self.ready { return false; }
+        if let ctx = self.handle {
+            return xf_cx_edit(ctx,start,remove_bytes,replacement.ptr,replacement.len,
+                &self.shaped_bytes,&self.reused_glyphs,&self.count,&self.missing,&self.degraded,
+                &self.advance_x,&self.advance_y,&self.ascent,&self.descent,&self.line_height);
+        }
+        return false;
     }
 
     fn position(usize index, XPosition p) -> bool {

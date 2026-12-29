@@ -43,6 +43,7 @@ bool xf_fonts_add(XF_FontSet *set, XF_HB *hb) {
 XF_GlyphRun *xf_run_create(void) { return calloc(1,sizeof(XF_GlyphRun)); }
 void xf_run_trim(XF_GlyphRun *r) {
     if (!r) return;
+    xf_browser_forget(r);
     free(r->positions);
     free(r->cells);
     *r=(XF_GlyphRun){0};
@@ -181,7 +182,14 @@ static void set_stops(XF_GlyphRun *r, size_t a, size_t z, int64_t left, int64_t 
     }
 }
 
-static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
+bool xf_browser_reserve(XF_GlyphRun *r,size_t n) {
+    XF_Position *p=reserve(r->positions,&r->capacity,n,sizeof *p);
+    if (!p) return false;
+    r->positions=p;
+    return true;
+}
+
+bool xf_browser_span(XF_GlyphRun *r, const char *line, int32_t len,
                     size_t a, size_t z, const XF_Style *s) {
     XF_Cluster *cells=r->cells;
     XF_Cluster first=cells[a];
@@ -191,7 +199,6 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
     XF_HB *hb=entry->hb;
     hb_buffer_t *b=hb->buffer;
     const bool back=HB_DIRECTION_IS_BACKWARD(s->direction);
-    const bool vertical=HB_DIRECTION_IS_VERTICAL(s->direction);
     hb_buffer_reset(b);
     hb_buffer_set_direction(b,s->direction);
     hb_buffer_set_script(b,first.script);
@@ -200,7 +207,21 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
     hb_buffer_set_flags(b,(hb_buffer_flags_t)((!start?HB_BUFFER_FLAG_BOT:0) |
                 (end==(uint32_t)len?HB_BUFFER_FLAG_EOT:0) |
                 (s->editable?HB_BUFFER_FLAG_PRODUCE_UNSAFE_TO_CONCAT:0)));
-    hb_buffer_add_utf8(b,line,len,start,(int)(end-start));
+    /* Bound the context dependency of an editable span explicitly. Both
+     * sides include at least eight complete scalars when available, more
+     * than the five used by current HarfBuzz. Keep reported bytes absolute. */
+    uint32_t origin=0,limit=(uint32_t)len;
+    if (s->editable) {
+        if (start>XF_CONTEXT_BYTES) {
+            origin=start-XF_CONTEXT_BYTES;
+            while (U8_IS_TRAIL(line[origin])) ++origin;
+        }
+        if (limit-end>XF_CONTEXT_BYTES) {
+            limit=end+XF_CONTEXT_BYTES;
+            while (U8_IS_TRAIL(line[limit])) --limit;
+        }
+    }
+    hb_buffer_add_utf8(b,line+origin,(int)(limit-origin),start-origin,(int)(end-start));
     bool shaped=hb_shape_full(hb->font,b,s->features,s->count,NULL);
     if (!xf_instance_ok(entry) || !shaped || !hb_buffer_allocation_successful(b)) return false;
 
@@ -209,26 +230,12 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
     const hb_glyph_position_t *pos=hb_buffer_get_glyph_positions(b,NULL);
     XF_Metrics *m=&r->metrics;
     if (!count || !info || !pos || count>INT_MAX-m->count) return false;
-    XF_Position *base=reserve(r->positions,&r->capacity,m->count+count,sizeof *base);
-    if (!base) return false;
-    r->positions=base;
-    XF_Position *dst=base+m->count;
+    if (!xf_browser_reserve(r,m->count+count)) return false;
+    XF_Position *dst=r->positions+m->count;
     m->count+=count;
-    FT_Size_Metrics fm=hb->face->size->metrics;
-    if (xf_fixed_color(hb->face)) {
-        int size26;
-        hb_font_get_scale(hb->font,NULL,&size26);
-        XF_DesignMetrics units=xf_ft_line_units(hb->face);
-        fm.ascender=FT_MulDiv(units.ascent,size26,units.em);
-        fm.descender=FT_MulDiv(units.descent,size26,units.em);
-        fm.height=FT_MulDiv(units.height,size26,units.em);
-    }
-    if (fm.ascender>m->ascent) m->ascent=(int32_t)fm.ascender;
-    if (fm.descender<m->descent) m->descent=(int32_t)fm.descender;
-    if (fm.height>m->line_height) m->line_height=(int32_t)fm.height;
     for (unsigned i=0;i<count;i++) {
-        if (info[i].cluster<start || info[i].cluster>=end) return false;
-        size_t at=cell_at(r,a,z,info[i].cluster);
+        if (info[i].cluster<start-origin || info[i].cluster>=end-origin) return false;
+        size_t at=cell_at(r,a,z,info[i].cluster+origin);
         unsigned flags=hb_glyph_info_get_glyph_flags(info+i);
         dst[i]=(XF_Position){.face=first.face,.id=info[i].codepoint,
             .start=cells[at].byte, .flags=flags&(XF_UNSAFE_BREAK|XF_UNSAFE_CONCAT),
@@ -243,6 +250,32 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
         dst[i].end=next;
         if (j+1==count || dst[back?i+1:i-1].start!=dst[i].start) next=dst[i].start;
     }
+    return xf_instance_ok(entry);
+}
+
+bool xf_browser_place(XF_GlyphRun *r,const char *line,int32_t len,size_t a,size_t z,
+                      const XF_Style *s,size_t first) {
+    XF_Cluster *cells=r->cells;
+    uint32_t end=cells[z].byte;
+    XF_Entry *entry=&r->fonts->faces[cells[a].face];
+    XF_HB *hb=entry->hb;
+    XF_Metrics *m=&r->metrics;
+    const bool back=HB_DIRECTION_IS_BACKWARD(s->direction);
+    const bool vertical=HB_DIRECTION_IS_VERTICAL(s->direction);
+    XF_Position *dst=r->positions+first;
+    unsigned count=(unsigned)(m->count-first);
+    FT_Size_Metrics fm=hb->face->size->metrics;
+    if (xf_fixed_color(hb->face)) {
+        int size26;
+        hb_font_get_scale(hb->font,NULL,&size26);
+        XF_DesignMetrics units=xf_ft_line_units(hb->face);
+        fm.ascender=FT_MulDiv(units.ascent,size26,units.em);
+        fm.descender=FT_MulDiv(units.descent,size26,units.em);
+        fm.height=FT_MulDiv(units.height,size26,units.em);
+    }
+    if (fm.ascender>m->ascent) m->ascent=(int32_t)fm.ascender;
+    if (fm.descender<m->descent) m->descent=(int32_t)fm.descender;
+    if (fm.height>m->line_height) m->line_height=(int32_t)fm.height;
     bool shared=false;
     for (unsigned i=0;i<count;) {
         size_t begin=cell_at(r,a,z,dst[i].start);
@@ -289,9 +322,20 @@ static bool compatible(XF_Cluster a, XF_Cluster b) {
     return a.face==b.face && a.script==b.script;
 }
 
+static bool segment(XF_GlyphRun *r,const char *line,int32_t len,size_t a,size_t z,
+                    const XF_Style *s,XF_Change *edit) {
+    size_t first=r->metrics.count;
+    if (!edit || !xf_browser_reuse(r,len,a,z,s,edit)) {
+        if (edit) edit->stats.shaped_bytes+=r->cells[z].byte-r->cells[a].byte;
+        if (!xf_browser_span(r,line,len,a,z,s)) return false;
+    }
+    return xf_browser_place(r,line,len,a,z,s,first);
+}
+
 bool xf_run_shape(XF_GlyphRun *r, XF_FontSet *fonts, const char *line, size_t bytes,
                   size_t start, size_t length, const XF_Style *style) {
     if (!r) return false;
+    xf_browser_forget(r);
     reset(r);
     if (!fonts || !fonts->count || !line || bytes>INT_MAX || start>bytes ||
         length>bytes-start || !style || !HB_DIRECTION_IS_VALID(style->direction) ||
@@ -305,30 +349,67 @@ bool xf_run_shape(XF_GlyphRun *r, XF_FontSet *fonts, const char *line, size_t by
         U8_NEXT(line,i,len,cp);
         if (cp<0) return false;
     }
+    if (!xf_browser_prepare(r,fonts,line,len,(int32_t)start,(int32_t)(start+length),style,NULL) ||
+        !xf_browser_segments(r,line,len,style,NULL) ||
+        (style->editable && length==bytes && !xf_browser_record(r,line,bytes,style))) {
+        reset(r);
+        return false;
+    }
+    r->ready=true;
+    return true;
+}
+
+bool xf_browser_prepare(XF_GlyphRun *r,XF_FontSet *fonts,const char *line,int32_t len,
+                        int32_t start,int32_t end,const XF_Style *style,
+                        XF_Change *edit) {
+    reset(r);
     r->fonts=fonts;
-    if (!split(r,line,len,(int32_t)start,(int32_t)(start+length),style->script)) goto fail;
-    for (size_t i=0;i<r->cells_used;i++)
-        if (!choose_face(r,i,line,style)) goto fail;
+    if (!split(r,line,len,start,end,style->script)) return false;
+    size_t left=0,right=r->cells_used;
+    /* Reuse coverage only if ICU still gives us the same script and the
+     * complete grapheme belongs to an unchanged part of the string. */
+    if (edit && edit->old) {
+        const XF_GlyphRun *old=edit->old;
+        const XF_Cluster *a=old->cells;
+        XF_Cluster *b=r->cells;
+        size_t n=old->cells_used;
+        while (left<right && left<n && b[left+1].byte<=edit->prefix &&
+               b[left+1].byte==a[left+1].byte && b[left].script==a[left].script) {
+            b[left].face=a[left].face;
+            b[left].flags=a[left].flags&XF_BASE_ONLY;
+            ++left;
+        }
+        for (size_t j=n;right>left && j>left;--j,--right) {
+            size_t tail=(size_t)len-b[right-1].byte;
+            if (tail>edit->suffix || tail!=a[n].byte-a[j-1].byte || b[right-1].script!=a[j-1].script) break;
+            b[right-1].face=a[j-1].face;
+            b[right-1].flags=a[j-1].flags&XF_BASE_ONLY;
+        }
+        edit->left_cells=left;
+        edit->right_cells=right;
+    }
+    for (size_t i=left;i<right;i++) if (!choose_face(r,i,line,style)) return false;
+    return true;
+}
+
+bool xf_browser_segments(XF_GlyphRun *r,const char *line,int32_t len,const XF_Style *style,XF_Change *edit) {
+    r->metrics=(XF_Metrics){0};
     if (HB_DIRECTION_IS_BACKWARD(style->direction)) {
         for (size_t z=r->cells_used;z;) {
             size_t a=z-1;
             while (a && compatible(r->cells[a-1],r->cells[a])) --a;
-            if (!segment(r,line,len,a,z,style)) goto fail;
+            if (!segment(r,line,len,a,z,style,edit)) return false;
             z=a;
         }
     } else {
         for (size_t a=0;a<r->cells_used;) {
             size_t z=a+1;
             while (z<r->cells_used && compatible(r->cells[a],r->cells[z])) ++z;
-            if (!segment(r,line,len,a,z,style)) goto fail;
+            if (!segment(r,line,len,a,z,style,edit)) return false;
             a=z;
         }
     }
-    r->ready=true;
     return true;
-fail:
-    reset(r);
-    return false;
 }
 
 XF_Metrics xf_run_metrics(const XF_GlyphRun *r) { return r?r->metrics:(XF_Metrics){0}; }

@@ -78,6 +78,22 @@ fn inspect_line(const char* latin, const char* cjk) {
 
 `caret` 和 `hit` 使用沿行向右或向下递增的 26.6 坐标。连字优先读取 GDEF 光标位置，没有可用数据时在字素间均分。字形位置保留 HarfBuzz 的 Y 轴向上约定。`glyph` 返回的遮罩借用字体槽，下一次使用同一字体前应完成合成。
 
+### 文字编辑
+
+对需要连续输入的完整单向行显式打开编辑模式。下例将南山区改成福田区，位置和删除长度按 UTF-8 字节计。替换不能从一个码点中间开始或结束。改变书写方向、语言或样式时重新 `shape`。
+
+```cx
+assert(run.shape(fonts,"深圳市南山区",editable: true), "shape");
+assert(run.edit(9,6,"福田"), "replace");
+run.trim();
+```
+
+`edit` 成功后，原有 `position`、`caret`、`hit` 和 `bitmap` 读取新行。失败保留旧行。编辑模式保留文本与特性列表，第一次改动时再为候选结果分配工作区。完成后可用 `trim` 清掉内容并释放工作区。只读排版和局部 `range` 不保存可编辑文本。编辑期间保持字体集合存活，新增字体会让下一次编辑重新选字库，包括替换成原文的情况。
+
+每次编辑仍会检查整行字素和文字系统，更新位置与光标。未改动的完整文字段只有在字体、脚本、边界和上下文相同时才会复用。编辑模式在两侧各为 HarfBuzz 保留最多 32 字节的完整码点上下文。单字体单脚本的长行还能在新旧结果都允许拼接、相邻字形一致的位置连接。不能确认时整段重排。
+
+`shaped_bytes` 为提交给主塑形器的字节数，包含重试，不含回退探测。`reused_glyphs` 为复用的字形数。用 `xfont-edit-check "$FONTS" build/fixtures 2500` 的固定输入对照全量排版，9 组共 22,500 次编辑的字形、簇标记、坐标、度量和光标结果相同。中文横排提交 84,060 / 2,426,046 字节，混排 183,407 / 6,444,594 字节。连续无空格的阿拉伯文和天城文样本没有可用的局部拼接点。这些计数只对应独立排版接口，Aster 的 DOM、双向分段和行布局由宿主负责。
+
 ### 彩色字形
 
 `run.bitmap(i,image,palette: 0,foreground: 0x112233)` 返回 `XBitmap`。按 `stride` 字节换行。格式 1 是灰度遮罩，格式 4 是[预乘透明度的 BGRA](https://freetype.org/freetype2/docs/reference/ft2-basic_types.html#ft_pixel_mode)。像素借用到下次使用同一字体。调色板和前景色仅参与绘制。整段不透明度在合成时处理。
@@ -120,6 +136,7 @@ python3 tests/make_fonts.py build/fixtures
 build/unicode/xfont-browser-check "$FONTS" build/fixtures
 build/unicode/xfont-face-check build/fixtures "$FONTS"
 build/unicode/xfont-color-check build/fixtures
+build/unicode/xfont-edit-check "$FONTS" build/fixtures
 build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf build/fixtures/layers.ttf
 ```
 

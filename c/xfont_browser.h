@@ -85,6 +85,12 @@ void xf_run_trim(XF_GlyphRun *); /* clear and release scratch and results */
  * may include .notdef. Metrics count missing/degraded source clusters. */
 bool xf_run_shape(XF_GlyphRun *, XF_FontSet *, const char *line, size_t bytes,
                   size_t start, size_t length, const XF_Style *);
+/* Only a complete line shaped with editable=true retains the text and style.
+ * Replace a UTF-8 byte range. Invalid input leaves the previous run intact.
+ * Shaped bytes counts work submitted to the main shaper, including retries. */
+typedef struct { size_t shaped_bytes, reused_glyphs; } XF_EditStats;
+bool xf_run_edit(XF_GlyphRun *, size_t start, size_t remove_bytes,
+                 const char *insert, size_t insert_bytes, XF_EditStats *);
 XF_Metrics xf_run_metrics(const XF_GlyphRun *);
 const XF_Position *xf_run_at(const XF_GlyphRun *, size_t visual_index);
 bool xf_run_raster(const XF_GlyphRun *, size_t visual_index, XF_Glyph *);

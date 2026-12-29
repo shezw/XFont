@@ -30,7 +30,24 @@ struct XF_GlyphRun {
     XF_Cluster *cells; /* logical order, followed by a sentinel */
     size_t capacity, cell_capacity, cells_used;
     XF_Metrics metrics;
+    struct XF_Edit *edit;
     bool ready;
 };
+
+bool xf_browser_record(XF_GlyphRun *,const char *,size_t,const XF_Style *);
+void xf_browser_forget(XF_GlyphRun *);
+enum { XF_CONTEXT_BYTES=32 };
+typedef struct {
+    const XF_GlyphRun *old;
+    size_t prefix,suffix,left_cells,right_cells;
+    XF_EditStats stats;
+} XF_Change;
+bool xf_browser_prepare(XF_GlyphRun *,XF_FontSet *,const char *,int32_t,int32_t,int32_t,
+                        const XF_Style *,XF_Change *);
+bool xf_browser_segments(XF_GlyphRun *,const char *,int32_t,const XF_Style *,XF_Change *);
+bool xf_browser_reuse(XF_GlyphRun *,int32_t,size_t,size_t,const XF_Style *,XF_Change *);
+bool xf_browser_span(XF_GlyphRun *,const char *,int32_t,size_t,size_t,const XF_Style *);
+bool xf_browser_place(XF_GlyphRun *,const char *,int32_t,size_t,size_t,const XF_Style *,size_t);
+bool xf_browser_reserve(XF_GlyphRun *,size_t);
 
 #endif

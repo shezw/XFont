@@ -30,6 +30,12 @@ fn main(i32 argc, char** argv) -> i32 {
     if !run.glyph(5,mask) || mask.width == 0 { return 10; }
     XBitmap image;
     if !run.bitmap(5,image) || image.format != 1 || image.width != mask.width { return 20; }
+    if run.edit(7,1,"x") || run.count != 6 { return 27; }
+    if !run.edit(6,6,"!") || !run.position(4,glyph) || glyph.end != 7 { return 28; }
+    if !run.shape(fonts,"一二三四五六七八九十甲乙丙丁戊己庚辛壬癸",editable: true) { return 29; }
+    if !run.edit(24,3,"九月") || run.reused_glyphs == 0 || run.shaped_bytes >= 63 { return 30; }
+    run.trim();
+    if run.edit(0,0,"A") || run.count != 0 { return 31; }
 
     if !run.range(fonts,"!office!",1,6,features: "kern=0,liga=0") { return 11; }
     if run.count != 6 || !run.position(0,glyph) || glyph.start != 1 { return 12; }
