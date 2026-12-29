@@ -2,6 +2,9 @@
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "browser_internal.h"
 #include "xfont_color.h"
+#ifdef XF_SYSTEM_ENABLED
+#include "xfont_system.h"
+#endif
 #include <hb-ot.h>
 #include "xfont_axes.h"
 #include FT_MODULE_H
@@ -221,16 +224,34 @@ XF_SourceStatus xf_fonts_add_face(XF_FontSet *set, XF_Face *s, const XF_FontSpec
     return result;
 }
 
+static XF_SourceStatus take(XF_FontSet *set,XF_Face *s,uint32_t index,uint32_t px) {
+    XF_FontSpec spec={.size_26_6=px*64,.index=index};
+    XF_SourceStatus status=xf_fonts_add_face(set,s,&spec);
+    if (status!=XF_SOURCE_OK) { xf_face_close(s); return status; }
+    set->faces[set->count-1].owner->owns_source=true;
+    return XF_SOURCE_OK;
+}
 XF_SourceStatus xf_fonts_load_path(XF_FontSet *set,const char *path,uint32_t px) {
     if (!set || !px || px>4096) return XF_SOURCE_INVALID;
     XF_Face *s=NULL;
     XF_SourceStatus status=xf_face_path(&s,path,(XF_Limits){0});
+    return status==XF_SOURCE_OK?take(set,s,0,px):status;
+}
+XF_SourceStatus xf_fonts_load_local(XF_FontSet *set,const char *name,size_t n,uint32_t px,XF_Limits limits) {
+    if (!set || !px || px>4096 || !name || !n) return XF_SOURCE_INVALID;
+#ifdef XF_SYSTEM_ENABLED
+    XF_SystemFont m;
+    XF_SourceStatus status=xf_system_open(&m,name,n);
     if (status!=XF_SOURCE_OK) return status;
-    XF_FontSpec spec={.size_26_6=px*64};
-    status=xf_fonts_add_face(set,s,&spec);
-    if (status!=XF_SOURCE_OK) { xf_face_close(s); return status; }
-    set->faces[set->count-1].owner->owns_source=true;
-    return XF_SOURCE_OK;
+    XF_Face *s=NULL;
+    status=xf_face_stream(&s,(XF_Stream){m.bytes,m.file,file_read},limits);
+    if (status!=XF_SOURCE_OK) { fclose(m.file); return status; }
+    s->file=m.file;
+    return take(set,s,m.index,px);
+#else
+    (void)limits;
+    return XF_SOURCE_UNSUPPORTED;
+#endif
 }
 bool xf_fonts_add_path(XF_FontSet *set,const char *path,uint32_t px) {
     return xf_fonts_load_path(set,path,px)==XF_SOURCE_OK;

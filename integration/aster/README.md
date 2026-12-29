@@ -54,6 +54,8 @@ python3 integration/aster/cache_compare.py build/before build/after
 
 返回 `ASTER_OK` 即转交一次流的关闭责任。注册失败会立即关闭，成功后在字体卸载或实例销毁时关闭。其余返回值由宿主自行清理。缺失、拒绝、文件无效或超过字体大小限制时继续尝试声明的来源。字体只在需要时打开，仍遵循 `unicode-range`。验证可运行 `xfont-local-check build/web/runtime/text-fixtures/app`。
 
+若宿主使用系统字体服务，配置 `-DXFONT_SYSTEM=ON` 并链接 `xfont_aster_system`。在宿主的回调中先核对允许使用的名称，再调用 [xf_aster_system_stream](xfont_aster_system.h)。该选项不会自动安装回调。打开大型系统字体集合时，`font_sfnt_bytes` 覆盖整个集合文件。可用 `xfont-local-check build/web/runtime/text-fixtures/app "Menlo Bold" 1` 测试安装字体的名称与集合索引。
+
 ### Web 字体的内存
 
 内存中的 WOFF 和 WOFF2 输入只借用到注册结束。FreeType 生成独立 SFNT 流后，Aster 立即放弃压缩输入。普通 TTF、OTF 内存注册保留自有副本，路径和宿主流仍可按页读取。

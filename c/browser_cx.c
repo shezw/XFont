@@ -37,6 +37,9 @@ uint32_t xf_cx_attach(void *set,void *face,uint32_t px,uint32_t index,const uint
 void *xf_cx_set(void) { return xf_fonts_create(); }
 void xf_cx_set_close(void *p) { xf_fonts_destroy(p); }
 uint32_t xf_cx_add(void *p, const char *path, uint32_t px) { return xf_fonts_load_path(p,path,px); }
+uint32_t xf_cx_local(void *p,const uint8_t *name,size_t n,uint32_t px,size_t input,size_t sfnt,size_t heap) {
+    return xf_fonts_load_local(p,(const char *)name,n,px,(XF_Limits){input,sfnt,heap});
+}
 void *xf_cx_run(void) { return xf_run_create(); }
 void xf_cx_run_close(void *p) { xf_run_destroy(p); }
 

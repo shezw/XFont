@@ -4,7 +4,7 @@ import xfont.browser;
 extern "C" include "stdio.h";
 
 fn main(i32 argc, char** argv) -> i32 {
-    if argc < 3 || argc > 5 { return 1; }
+    if argc < 3 || argc > 6 { return 1; }
     XFontSet fonts;
     if !fonts.open() { return 2; }
     defer fonts.close();
@@ -51,6 +51,13 @@ fn main(i32 argc, char** argv) -> i32 {
         defer color.close();
         if !run.shape(color,"❤") || !run.bitmap(0,image,palette: 1) { return 22; }
         if image.format != 4 || image.stride != 96 || image.pixels[1] != 255 { return 23; }
+    }
+    if argc > 5 {
+        XFontSet system_fonts;
+        if !system_fonts.open() { return 24; }
+        defer system_fonts.close();
+        if !system_fonts.local(str_from_cstr(argv[5]),28) { return 25; }
+        if !run.shape(system_fonts,"Ab") || run.missing != 0 || !run.bitmap(0,image) { return 26; }
     }
     return 0;
 }

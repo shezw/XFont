@@ -91,7 +91,13 @@ fn inspect_line(const char* latin, const char* cjk) {
 - `face.open(path,max_input: ...,max_sfnt: ...,max_ft: ...)` 依次限制源文件、展开后字体及该来源的 FreeType 分配。零表示不额外设限。较大的文件按需读取。
 - `face.borrow(bytes)` 借用只读字节。C 的 `xf_face_stream` 支持随机读取回调，允许短读。输入和回调上下文都应保持有效，直到 `face.close()` 返回成功。先关闭使用该来源的集合。来源和关联集合供同一线程顺序使用。
 - `face.peak()` 只计算 FreeType 分配及其块头。HarfBuzz、ICU、第三方解压器自身分配、调用方输入和输出数组另计。WOFF2 需要启用 Brotli 的 FreeType。头部检查用于识别容器和执行预算，不能代替对公网字体的净化与隔离。
-- `face.status` 记录打开结果，`fonts.status` 记录最近一次添加结果。0 成功，1 输入无效，2 超限，3 读取失败，4 后端不支持，5 内存分配失败。延迟读取或 FreeType 分配失败后需重建对应实例，避免再次使用未完整加载的表。
+- `face.status` 记录打开结果，`fonts.status` 记录最近一次添加结果。0 成功，1 输入无效，2 超限，3 读取失败，4 后端不支持，5 内存分配失败，6 未找到指定的系统字体。延迟读取或 FreeType 分配失败后需重建对应实例，避免再次使用未完整加载的表。
+
+### 系统字体
+
+浏览器库默认关闭本机字体查找。配置 `-DXFONT_SYSTEM=ON` 后，宿主可显式调用 `fonts.local("Menlo Bold",32)`，或 C 的 `xf_fonts_load_local`。Apple 平台使用 CoreText，其他平台使用 Fontconfig。构建时可指定 `-DXFONT_SYSTEM_BACKEND=FONTCONFIG`。传完整名或 PostScript 名，只在名称匹配时打开对应成员。未命中不会自动换成默认字体。宿主应先决定允许使用哪些名称。系统字体服务的内存独立于 FreeType 预算。
+
+测试程序接受安装字体的 PostScript 名与完整名，每两个参数一组。例如 `xfont-system-check Menlo-Bold "Menlo Bold"` 会核对实际打开的字体名称、输入限制、塑形和绘制。
 
 ## 构建
 

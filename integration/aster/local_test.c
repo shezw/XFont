@@ -2,10 +2,15 @@
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "view_internal.h"
 #include "test_memory.h"
+#ifdef XF_TEST_NATIVE
+#include "xfont_aster_system.h"
+#endif
 
-enum Mode { OFF, DENIED, BAD, LIMIT, FOUND, EXCLUDED };
+enum Mode { OFF, DENIED, BAD, LIMIT, FOUND, EXCLUDED, NATIVE };
 typedef struct {
     enum Mode mode;
+    const char *name;
+    uint32_t index;
     unsigned calls, reads, closed;
     uint8_t data[4096];
     size_t size;
@@ -27,6 +32,14 @@ static void host_close(void *ctx) {
 static AsterStatus host_resolve(void *ctx,AsterStringView name,AsterFontStream *s) {
     Host *h=ctx;
     ++h->calls;
+#ifdef XF_TEST_NATIVE
+    if(h->mode==NATIVE){
+        CHECK(strlen(h->name)==name.length && !memcmp(h->name,name.data,name.length));
+        AsterStatus status=xf_aster_system_stream(name,s);
+        CHECK(status==ASTER_OK && s->face_index==h->index);
+        return status;
+    }
+#endif
     CHECK(name.length==12 && !memcmp(name.data,"Device Icons",12));
     if (h->mode==DENIED) return ASTER_DENIED;
     *s=(AsterFontStream){.context=h,.size=h->mode==BAD?7:h->size,.read=host_read,.close=host_close};
@@ -48,10 +61,11 @@ static void scenario(Aster *a,Host *h,enum Mode mode) {
     char html[768];
     int n=snprintf(html,sizeof html,
         "<!doctype html><style>@font-face{font-family:Example;"
-        "src:local('Device Icons'),url('NotoSans-Regular.ttf');unicode-range:%s}"
+        "src:local('%s'),url('%s');unicode-range:%s}"
         "@font-face{font-family:Unused;src:local('Unused Face')}"
         "span{font-family:Example;display:inline-block;font-size:40px;line-height:40px}"
-        "</style><span id=x>home</span>",mode==EXCLUDED?"U+E000":"U+0061-007A");
+        "</style><span id=x>home</span>",mode==NATIVE?h->name:"Device Icons",
+        mode==NATIVE?"not-installed.ttf":"NotoSans-Regular.ttf",mode==EXCLUDED?"U+E000":"U+0061-007A");
     CHECK(n>0 && (size_t)n<sizeof html);
     OK(aster_html_parser_feed(parser,html,n,true));
     OK(aster_html_parser_destroy(parser));
@@ -70,7 +84,10 @@ static void scenario(Aster *a,Host *h,enum Mode mode) {
     for (int i=0;i<3;i++) {
         AsterRect rect;
         OK(aster_view_node_rect(v,node,&rect));
-        CHECK(mode==FOUND?rect.width==40:rect.width>90);
+        if(mode==NATIVE){
+            CHECK(aster_text_font_count(v->text)==2 && rect.width>0);
+            if(!i)printf("%s collection index %u, home width %.3f px\n",h->name,h->index,rect.width);
+        }else CHECK(mode==FOUND?rect.width==40:rect.width>90);
         if (i==0) OK(aster_view_resize(v,360,120));
     }
     CHECK(h->calls==(mode!=OFF && mode!=EXCLUDED));
@@ -81,7 +98,11 @@ static void scenario(Aster *a,Host *h,enum Mode mode) {
     CHECK(aster_memory_stats(a).live_bytes==live);
 }
 int main(int argc,char **argv) {
+#ifdef XF_TEST_NATIVE
+    CHECK(argc==2 || argc==4);
+#else
     CHECK(argc==2);
+#endif
     char path[4096];
     int len=snprintf(path,sizeof path,"%s/AsterIcons.ttf",argv[1]);
     CHECK(len>0 && (size_t)len<sizeof path);
@@ -95,6 +116,12 @@ int main(int argc,char **argv) {
     Aster *a=test_instance(&mem);
     OK(aster_mount(a,argv[1]));
     for (int i=OFF;i<=EXCLUDED;i++) scenario(a,&h,(enum Mode)i);
+#ifdef XF_TEST_NATIVE
+    if(argc==4){
+        h.name=argv[2];h.index=(uint32_t)strtoul(argv[3],NULL,10);
+        scenario(a,&h,NATIVE);
+    }
+#endif
     OK(aster_destroy(a));
     CHECK(!mem.bytes && !mem.blocks);
     puts("CSS local() opt-in, denied, invalid, limited, loaded, excluded and close ownership passed");

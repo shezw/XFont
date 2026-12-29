@@ -12,7 +12,7 @@ extern "C" {
  * A zero limit means the host supplies its own limit. */
 typedef enum {
     XF_SOURCE_OK, XF_SOURCE_INVALID, XF_SOURCE_LIMIT, XF_SOURCE_IO,
-    XF_SOURCE_UNSUPPORTED, XF_SOURCE_MEMORY
+    XF_SOURCE_UNSUPPORTED, XF_SOURCE_MEMORY, XF_SOURCE_NOT_FOUND
 } XF_SourceStatus;
 typedef enum { XF_SFNT, XF_COLLECTION, XF_WOFF, XF_WOFF2 } XF_Container;
 typedef struct {

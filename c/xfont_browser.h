@@ -65,6 +65,8 @@ void xf_fonts_destroy(XF_FontSet *);
 bool xf_fonts_add(XF_FontSet *, XF_HB *face);
 bool xf_fonts_add_path(XF_FontSet *, const char *path, uint32_t px);
 XF_SourceStatus xf_fonts_load_path(XF_FontSet *, const char *path, uint32_t px);
+/* Explicit host lookup, disabled unless built with XFONT_SYSTEM. */
+XF_SourceStatus xf_fonts_load_local(XF_FontSet *,const char *name,size_t bytes,uint32_t px,XF_Limits);
 /* Explicit sources. Memory/stream bytes and context are borrowed until close.
  * A path opens a private random-access file. The source can back independently
  * sized instances with distinct variation coordinates. Close sets first. */

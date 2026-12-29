@@ -11,6 +11,7 @@ extern "C" fn xf_cx_attach(void* set, void* face, u32 px, u32 index, const u8* a
 extern "C" fn xf_cx_set() -> void*?;
 extern "C" fn xf_cx_set_close(void* set);
 extern "C" fn xf_cx_add(void* set, const char* path, u32 px) -> u32;
+extern "C" fn xf_cx_local(void* set, const u8* name, usize n, u32 px, usize input, usize sfnt, usize heap) -> u32;
 extern "C" fn xf_cx_run() -> void*?;
 extern "C" fn xf_cx_run_close(void* run);
 extern "C" fn xf_cx_shape(void* run, void* fonts, const u8* line, usize len,
@@ -81,6 +82,14 @@ pub struct XFontSet {
     fn add(const char* path, u32 px) -> bool {
         self.status = 1;
         if let ctx = self.handle { self.status = xf_cx_add(ctx,path,px); }
+        return self.status == 0;
+    }
+
+    fn local(str name, u32 px, usize max_input = 0, usize max_sfnt = 0, usize max_ft = 0) -> bool {
+        self.status = 1;
+        if let ctx = self.handle {
+            self.status = xf_cx_local(ctx,name.ptr,name.len,px,max_input,max_sfnt,max_ft);
+        }
         return self.status == 0;
     }
 
