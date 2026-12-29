@@ -7,6 +7,11 @@ function(xfont_attach_aster)
   set(dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
   get_filename_component(xf "${dir}/../.." ABSOLUTE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  # The bundled FreeType calls Brotli itself. Static linkers that scan
+  # archives once need the decoder after FreeType, even without HTTP.
+  if(WOFF2_ENABLE AND NOT ASTER_USE_EXTERNAL_FREETYPE AND TARGET aster_brotli)
+    target_link_libraries(freetype PRIVATE "$<BUILD_INTERFACE:aster_brotli>")
+  endif()
   get_target_property(sources aster_text SOURCES)
   foreach(unit IN ITEMS layout raster)
     set(matches "${sources}")

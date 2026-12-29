@@ -19,10 +19,19 @@ out.mkdir(exist_ok=True)
 
 
 def compile_unit(target, path):
-    flags = (rt/f"CMakeFiles/{target}.dir/flags.make").read_text().splitlines()
+    rules = rt/f"CMakeFiles/{target}.dir"
+    # CMake places the cross compiler, target and sysroot before C_DEFINES.
+    # flags.make alone only supplies the rest of the command.
+    recipes = (rules/"build.make").read_text().splitlines()
+    prefix = next((s.split("$(C_DEFINES)", 1)[0] for s in recipes
+                   if "$(C_DEFINES)" in s and " -c " in s), None)
+    if not prefix:
+        raise SystemExit(f"Cannot determine the C compiler for {target} from {rules}/build.make")
+    compiler = shlex.split(prefix.rsplit(" && ", 1)[-1])
+    flags = (rules/"flags.make").read_text().splitlines()
     args = [s.split(" = ",1)[1] for s in flags if s.startswith(("C_DEFINES = ","C_INCLUDES = ","C_FLAGS = "))]
     dest = out/(path.name+".o")
-    subprocess.run(["cc", *shlex.split(" ".join(args)), "-I"+str(src/"host"), "-c",path,"-o",dest],
+    subprocess.run([*compiler, *shlex.split(" ".join(args)), "-I"+str(src/"host"), "-c",path,"-o",dest],
                    check=True,cwd=rt)
     return str(dest)
 
