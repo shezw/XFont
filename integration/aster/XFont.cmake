@@ -26,6 +26,16 @@ function(xfont_attach_aster)
   target_sources(aster_text PRIVATE "${xf}/c/xfont_hb.c")
   if(EXISTS "${CMAKE_SOURCE_DIR}/src/text/xfont_shape.h")
     include("${xf}/cmake/SystemFonts.cmake")
+    if(ASTER_JS_ENGINE STREQUAL "XJS" AND ASTER_BACKEND_CAIRO AND TARGET aster_view
+       AND TARGET aster_text_fixtures AND TARGET aster_posix)
+      add_executable(xfont-pressure-check EXCLUDE_FROM_ALL "${dir}/pressure_test.c")
+      target_include_directories(xfont-pressure-check PRIVATE "${CMAKE_SOURCE_DIR}/tests"
+        "${CMAKE_SOURCE_DIR}/src/view" "${CMAKE_SOURCE_DIR}/src/css" "${CMAKE_SOURCE_DIR}/src/html"
+        "${CMAKE_SOURCE_DIR}/src/dom" "${CMAKE_SOURCE_DIR}/src/core")
+      target_link_libraries(xfont-pressure-check PRIVATE aster_view aster_script aster_posix)
+      target_compile_options(xfont-pressure-check PRIVATE -Wall -Wextra -Werror)
+      add_dependencies(xfont-pressure-check aster_text_fixtures)
+    endif()
     if(XFONT_SYSTEM AND TARGET aster_view)
       add_library(xfont_aster_system STATIC "${dir}/system_stream.c")
       target_include_directories(xfont_aster_system PUBLIC "${dir}")

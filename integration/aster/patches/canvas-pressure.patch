@@ -1,0 +1,262 @@
+--- a/runtime/document.cmake
++++ b/runtime/document.cmake
+@@ -249,6 +249,9 @@
+   target_compile_definitions(aster_script PRIVATE ASTER_MODULE_DIGEST=1)
+ endif()
+ target_link_libraries(aster_script PUBLIC aster_html PRIVATE aster_pbt_natv aster_quickjs)
++if(ASTER_JS_ENGINE STREQUAL "XJS")
++  target_include_directories(aster_script PRIVATE "${ASTER_XJS_ROOT}/include")
++endif()
+ target_include_directories(aster_script PRIVATE "${aster_html}" "${aster_html_generated}" "${aster_root}/src/dom" "${aster_root}/src/core")
+ target_compile_options(aster_script PRIVATE -Wall -Wextra -Wpedantic -Werror)
+ add_executable(aster_module_engine_test "${aster_root}/tests/module_engine_test.c")
+--- a/src/core/internal.h
++++ b/src/core/internal.h
+@@ -234,6 +234,7 @@
+ extern "C" {
+ #endif
+ void *aster_allocate_tagged(Aster *instance, size_t bytes, void *tag);
++void *aster_vm_grow(Aster *instance, void *memory, size_t bytes);
+ void aster_free_tagged(Aster *instance, void *tag);
+ uint32_t aster_parallel_workers(const Aster *instance);
+ void aster_parallel_for(Aster *instance, uint32_t count, uint32_t min_grain,
+--- a/src/core/runtime.c
++++ b/src/core/runtime.c
+@@ -313,7 +313,7 @@
+     return aster_allocate_tagged(a, bytes, NULL);
+ }
+
+-void *aster_allocate_tagged(Aster *a, size_t bytes, void *tag)
++static void *allocate_block(Aster *a, size_t bytes, void *tag, bool retry)
+ {
+     if (!a || a->closed) return NULL;
+     if (!bytes) bytes = 1;
+@@ -322,6 +322,7 @@
+     a->memory.allocation_calls++;
+     size_t available = a->memory.limit_bytes - a->memory.reserved_bytes - a->memory.live_bytes;
+     if(!locked && bytes<=SIZE_MAX-sizeof(AsterAllocation) && bytes+sizeof(AsterAllocation)>available && a->view_trim){
++        retry=false;
+         a->view_trim(a->view);
+         available=a->memory.limit_bytes-a->memory.reserved_bytes-a->memory.live_bytes;
+     }
+@@ -340,11 +341,7 @@
+         if (!pg) {
+             bool oom = false;
+             pg = aster_slab_new_page(a, cls, &oom);
+-            if (oom) {
+-                a->memory.allocation_failures++;
+-                if (locked) aster_lock_release(a, &a->alloc_lock);
+-                return NULL;
+-            }
++            if (oom) goto declined;
+         }
+         if (pg && pg->free_list) {
+             AsterAllocation *p = pg->free_list;
+@@ -366,11 +363,7 @@
+     }
+     AsterAllocation *p = a->config.platform.allocate(a->config.platform.context,
+                                                      sizeof(*p) + bytes);
+-    if (!p) {
+-        a->memory.allocation_failures++;
+-        if (locked) aster_lock_release(a, &a->alloc_lock);
+-        return NULL;
+-    }
++    if (!p) goto declined;
+     p->data.size = bytes;
+     p->data.owner = a;
+     p->data.tag = tag;
+@@ -384,6 +377,22 @@
+         a->memory.peak_bytes = a->memory.live_bytes;
+     if (locked) aster_lock_release(a, &a->alloc_lock);
+     return p + 1;
++declined:
++    /* A VM allocation is terminal in XJS. On an in-budget platform
++     * refusal, release idle caches before reporting a failed request.
++     * Re-enter the budget check once and never replay any JS code. */
++    if (retry && !locked && a->view_trim && !a->closed) {
++        a->view_trim(a->view);
++        return allocate_block(a,bytes,tag,false);
++    }
++    a->memory.allocation_failures++;
++    if (locked) aster_lock_release(a,&a->alloc_lock);
++    return NULL;
++}
++
++void *aster_allocate_tagged(Aster *a, size_t bytes, void *tag)
++{
++    return allocate_block(a,bytes,tag,false);
+ }
+
+ void aster_free(Aster *a, void *memory)
+@@ -420,9 +429,9 @@
+     if (locked) aster_lock_release(a, &a->alloc_lock);
+ }
+
+-void *aster_reallocate(Aster *a, void *memory, size_t bytes)
+-{
+-    if (!memory) return bytes ? aster_allocate(a, bytes) : NULL;
++static void *resize_block(Aster *a, void *memory, size_t bytes, bool retry)
++{
++    if (!memory) return bytes ? allocate_block(a,bytes,NULL,retry) : NULL;
+     if (!bytes) { aster_free(a, memory); return NULL; }
+     if (!a || a->closed) return NULL;
+     AsterAllocation *p = (AsterAllocation *)memory - 1;
+@@ -451,18 +460,28 @@
+             if (locked) aster_lock_release(a, &a->alloc_lock);
+             return memory;
+         }
+-        void *next = aster_allocate_tagged(a, bytes, NULL);
++        void *next = allocate_block(a,bytes,NULL,retry);
+         if (!next) return NULL;
+         memcpy(next, memory, p->data.size);
+         aster_free(a, memory);
+         return next;
+     }
+     /* Both blocks coexist during growth: charge the actual transient peak. */
+-    void *next = aster_allocate_tagged(a, bytes, p->data.tag);
++    void *next = allocate_block(a,bytes,p->data.tag,retry);
+     if (!next) return NULL;
+     memcpy(next, memory, p->data.size);
+     aster_free(a, memory);
+     return next;
++}
++
++void *aster_reallocate(Aster *a, void *memory, size_t bytes)
++{
++    return resize_block(a,memory,bytes,false);
++}
++
++void *aster_vm_grow(Aster *a, void *memory, size_t bytes)
++{
++    return resize_block(a,memory,bytes,true);
+ }
+
+ void aster_free_tagged(Aster *a, void *tag)
+--- a/src/script/script_internal.h
++++ b/src/script/script_internal.h
+@@ -241,6 +241,11 @@
+ uint64_t script_idle_delay(void *, bool *);
+ JSValue script_task_bridge(JSContext *, JSValueConst, int, JSValueConst *);
+ AsterStatus script_sync(AsterScript *);
++#ifdef XJS_QJS_TAG_MASK
++bool script_heap_exhausted(const AsterScript *);
++#else
++static inline bool script_heap_exhausted(const AsterScript *s) { (void)s;return false; }
++#endif
+ void script_binding_changed(void *);
+ void script_safepoint(AsterScript *);
+ enum { COLLECTION_FORMS=6, COLLECTION_CONTROLS, COLLECTION_GROUP, COLLECTION_FORM_IMAGES, COLLECTION_DOCUMENT_NAMES, COLLECTION_BY_NAME,
+--- a/src/script/runtime.c
++++ b/src/script/runtime.c
+@@ -1,6 +1,9 @@
+ /* Aster | A S T E R | 2026-11-16
+  * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
+ #include "script_internal.h"
++#ifdef XJS_QJS_TAG_MASK
++#include "xjs_qjs_internal.h"
++#endif
+ #include "script_stack_budget.h"
+ #include "qjs_modules.h"
+ #include "pbt_natv.h"
+@@ -29,10 +32,26 @@
+ static JSClassID node_class_id, exotic_node_class_id;
+ static size_t usable(const void *ptr)
+ { return ptr ? ((const AsterAllocation *)ptr-1)->data.size : 0; }
++#ifdef XJS_QJS_TAG_MASK
++/* A fatal VM OOM is sticky. It cannot service another script, including
++ * the event handlers used to report an otherwise ordinary JS exception. */
++bool script_heap_exhausted(const AsterScript *s)
++{
++    if (!s->context || !s->context->vm) return false;
++    XjsStats stats;
++    xjs_stats(s->context->vm,&stats);
++    return stats.oom_triggered;
++}
++
++#endif
+ static void *allocate(JSMallocState *m,size_t size)
+ {
+     if (!size || size>m->malloc_limit || m->malloc_size>m->malloc_limit-size) return NULL;
++#ifdef XJS_QJS_TAG_MASK
++    void *ptr=aster_vm_grow(m->opaque,NULL,size);
++#else
+     void *ptr=aster_allocate(m->opaque,size);
++#endif
+     if (ptr) {
+         m->malloc_size+=size; ++m->malloc_count;
+         Aster *a=(Aster *)m->opaque;
+@@ -61,9 +80,10 @@
+         if (!result) return NULL;
+         memcpy(result,ptr,size);
+         aster_free(m->opaque,ptr);
+-    } else
+-#endif
++    } else result=aster_vm_grow(m->opaque,ptr,size);
++#else
+     result=aster_reallocate(m->opaque,ptr,size);
++#endif
+     if (result) {
+         size_t nw=usable(result);
+         m->malloc_size=m->malloc_size-old+nw;
+@@ -524,11 +544,16 @@
+ {
+     if (s->owner->closed) return ASTER_CLOSED;
+     if (s->waiting_dialog) return ASTER_BUSY;
++    if (script_heap_exhausted(s)) return ASTER_NOMEM;
+     uint64_t failures=s->owner->memory.allocation_failures;
+     if (script_sync(s)!=ASTER_OK) return ASTER_NOMEM;
+     script_enter(s);
+     JSValue result=bytecode.data ? script_eval_builtin(s->context,bytecode.data,bytecode.size) :
+         script_eval_pbt_or_source(s,source,length,name,muted,line,column);
++    if (JS_IsException(result) && script_heap_exhausted(s)) {
++        script_leave(s);
++        return ASTER_NOMEM;
++    }
+     AsterStatus status=JS_IsException(result) ?
+         (s->owner->memory.allocation_failures!=failures ? ASTER_NOMEM : s->interrupted ? ASTER_LIMIT : ASTER_INVALID) : ASTER_OK;
+ #if ENABLE_CMD_CONSOLE || ASTER_INSPECTOR_ENABLE
+@@ -555,6 +580,7 @@
+     if (!s || (!source && length)) return ASTER_INVALID;
+     if (s->owner->closed) return ASTER_CLOSED;
+     if (s->waiting_dialog) return ASTER_BUSY;
++    if (script_heap_exhausted(s)) return ASTER_NOMEM;
+     const char *name=filename ? filename : "index.html";
+     if (module) {
+         if (script_sync(s)!=ASTER_OK) return ASTER_NOMEM;
+@@ -688,6 +714,7 @@
+     if (!s) return ASTER_INVALID;
+     if (s->owner->closed) return ASTER_CLOSED;
+     if (s->waiting_dialog) return ASTER_BUSY;
++    if (script_heap_exhausted(s)) return ASTER_NOMEM;
+     bool resuming=s->checkpoint_pending;
+     if(s->custom_head)script_custom_flush(s);
+     if(s->custom_oom){s->custom_oom=false;return ASTER_NOMEM;}
+@@ -759,7 +786,7 @@
+ }
+ void aster_script_collect(AsterScript *s)
+ {
+-    if (!s) return;
++    if (!s || script_heap_exhausted(s)) return;
+     if (script_sync(s)!=ASTER_OK) { script_report_exception(s); return; }
+     uint64_t t0=s->hotpath_enabled?aster_now_ns(s->owner):0;
+     s->qjs_alloc_since_gc=0;
+--- a/src/script/events.c
++++ b/src/script/events.c
+@@ -95,6 +95,7 @@
+     if (cancelled) *cancelled=false;
+     if (s->owner->closed) return ASTER_CLOSED;
+     if (s->waiting_dialog) return ASTER_BUSY;
++    if (script_heap_exhausted(s)) return ASTER_NOMEM;
+     JSContext *ctx=s->context; uint64_t failures=s->owner->memory.allocation_failures;
+     AsterStatus previous=s->native_event_status; s->native_event_status=ASTER_OK;
+     script_enter(s);
+@@ -108,7 +109,8 @@
+     if (s->native_event_status!=ASTER_OK) status=s->native_event_status;
+     s->native_event_status=previous;
+     if (JS_IsException(result)) {
+-        if (s->owner->closed) JS_FreeValue(ctx,JS_GetException(ctx));
++        if (script_heap_exhausted(s)) status=ASTER_NOMEM;
++        else if (s->owner->closed) JS_FreeValue(ctx,JS_GetException(ctx));
+         else script_report_exception(s);
+     }
+     else if (status==ASTER_OK && cancelled) *cancelled=!JS_ToBool(ctx,result);

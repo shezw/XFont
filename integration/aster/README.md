@@ -202,4 +202,26 @@ python3 integration/aster/release.py build/original/xf-drivers/xfont \
 
 原测试每轮重新编译相同的源码，XJS 会把代码和属性缓存追加到脚本模块。测量、填充与描边的循环在 macOS arm64 上每次增加 384 B，活对象数和节点数不变。修订版为每个操作注册一次事件处理函数，逐轮派发，要求处理函数执行到最后，逐字节核对回收后的存活量和节点数。QuickJS 在第二次调用时安装属性缓存，因此注册期间空调用两次，第一次真正的 Canvas 操作仍计入检查。持续提交不同的源码仍会产生编译开销，应用应复用已有回调。
 
-用目录和 ASTP 运行生命周期测试，XJS 与 QuickJS 的文字、控件、两种挂载各 4 项均通过。原生的分配故障测试另行验证。
+用目录和 ASTP 运行生命周期测试，XJS 与 QuickJS 的文字、控件、两种挂载各 4 项均通过。故意让指标对象跨轮次存活时，节点检查失败。取消处理函数时，派发完成检查失败。
+
+### 分配失败与恢复
+
+[XJS 分配修订](patches/canvas-pressure.patch) 仅在请求未超出实例预算、平台拒绝分配且视图允许清理时，清理空闲缓存并重试一次该次分配。不会重放脚本。临时拒绝后成功的请求计入分配尝试，保留正常的脚本错误分类。普通 Aster 分配与 QuickJS 仍然沿用原有失败策略。
+
+当 XJS 已进入不可恢复的内存不足状态，求值、事件派发和微任务检查返回 `ASTER_NOMEM`。宿主应销毁脚本实例，需要时再重建。适配层读取 XJS 兼容层的上下文及 `xjs_stats`，编译时要使用同一版本的头文件和静态库。
+
+在打开 Cairo 和网络的浏览器构建上，XJS 原生故障注入通过字体状态 479 处、度量 71 处、填充 91 处和渐变描边 103 处。[独立压力测试](pressure_test.c) 在脚本计数器增加后拒绝指定大小的数组分配，验证执行次数、普通异常、连续失败、硬预算和在同一文档重建脚本。目录和 ASTP 都检查了最终释放的块数和字节数。
+
+```sh
+# XJS 构建
+cmake --build build/web --target xfont-pressure-check
+build/web/xfont-pressure-check build/web/runtime/text-fixtures/app
+build/web/xfont-pressure-check build/web/runtime/text-fixtures/app.astp
+
+# 两个 JS 引擎分别构建下面的目标
+cmake --build build/web --target aster_canvas_web_test aster_canvas_text_lifecycle_test \
+  aster_canvas_text_fault_test aster_font_display_test
+ctest --test-dir build/web -R '^aster_(canvas_text_|font_display_cairo_)' --output-on-failure
+```
+
+2026-12-29 在 macOS arm64 的独立 Release 构建中，XJS 和 QuickJS 分别通过 35 项字体、文字、Canvas 与网络字体测试。两套引擎各自复放 28 个场景，固定与参考相同的 Roman 对象后，全部帧逐字节一致，关页后只保留宿主实例。上文的二进制和堆数据取自回收修订前的构建。
