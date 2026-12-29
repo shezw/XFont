@@ -75,11 +75,23 @@
  #endif
 --- a/include/aster/view.h
 +++ b/include/aster/view.h
-@@ -90,6 +90,7 @@
+@@ -55,6 +55,10 @@
+     double weight,angle; /* Zero weight selects 400. */
+     AsterFontStyle style;
+ } AsterViewFontBinding;
++/* Opt-in for CSS local(). Match a full or PostScript name, never a path.
++ * On success the host transfers one stream, even if registration later fails.
++ * An unavailable/disallowed name continues through the CSS source list. */
++typedef AsterStatus (*AsterResolveLocalFont)(void *,AsterStringView,AsterFontStream *);
+ typedef struct {
+     AsterBackend backend;
+     uint32_t width,height;
+@@ -90,6 +94,8 @@
       * to attach OS system fonts, flash/ROM fonts, or leave NULL. */
      AsterStatus (*register_host_fonts)(void *context,AsterView *view);
      void *host_fonts_context;
 +    size_t font_sfnt_bytes; /* Per web font after decoding. Zero defaults to 64 MiB. */
++    AsterResolveLocalFont resolve_local_font; /* Uses host_fonts_context. Default NULL. */
  } AsterViewConfig;
  typedef struct {
      size_t live_bytes,peak_bytes;
@@ -1534,26 +1546,83 @@
  #if SVG_ENABLE
 --- a/src/view/web_fonts.c
 +++ b/src/view/web_fonts.c
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,9 @@
      AsterView *view;
      WebFont *first;
      uint64_t generation,retry,revision,now,display_timer,display_due,pass_id;
 -    size_t count,active_downloads,download_limit,unloaded_local;
 +    size_t count,active_downloads,download_limit,unloaded_local,sfnt_limit;
++    AsterResolveLocalFont resolve_local;
++    void *local_context;
      uint32_t order;
      bool in_style,allow_local_demand,needs_rebuild;
  };
-@@ -154,7 +154,8 @@
+@@ -52,7 +54,7 @@
+     const HtmlBuffer *base=f->object->sheet?&f->object->sheet->base:&f->object->base;
+     for(size_t k=f->source;k<f->object->face.source_count;++k){
+         const CssFontSource *source=&f->object->face.sources[k];
+-        if(source->local)continue;
++        if(source->local){if(f->set->resolve_local)return true;continue;}
+         HtmlBuffer url={0};
+         AsterStringView raw={html_string(&source->value),source->value.length};
+         AsterStatus inline_st=web_data_url_name(a,raw,&url);
+@@ -147,15 +149,18 @@
+         }
+     }
+ }
+-static AsterStatus install(WebFont *f,const char *path,const unsigned char *bytes,size_t length)
++static AsterStatus install_source(WebFont *f,const char *path,const unsigned char *bytes,
++                                  size_t length,const AsterFontStream *stream)
+ {
+     /* Public text and CSS descriptors keep independent types. This bounded
+      * temporary array is charged to the runtime instead of a 2 KiB stack. */
      Aster *a=f->set->view->owner;AsterFontRange *ranges=NULL;
      if(f->object->face.range_count){ranges=aster_allocate(a,f->object->face.range_count*sizeof(*ranges));if(!ranges)return ASTER_NOMEM;
          for(size_t i=0;i<f->object->face.range_count;++i)ranges[i]=(AsterFontRange){f->object->face.ranges[i].first,f->object->face.ranges[i].last};}
 -    AsterFontOptions options={.ranges=ranges,.range_count=f->object->face.range_count,.fallback=false};
+-    AsterStatus status=path?aster_text_add_font_source(f->set->view->text,path,&options,&f->id):
 +    AsterFontOptions options={.ranges=ranges,.range_count=f->object->face.range_count,.fallback=false,
 +                              .max_sfnt_bytes=f->set->sfnt_limit};
-     AsterStatus status=path?aster_text_add_font_source(f->set->view->text,path,&options,&f->id):
++    AsterStatus status=stream?aster_text_add_font_stream(f->set->view->text,stream,&options,&f->id):
++        path?aster_text_add_font_source(f->set->view->text,path,&options,&f->id):
          aster_text_add_font_memory(f->set->view->text,bytes,length,&options,&f->id);
      aster_free(a,ranges);
-@@ -258,9 +259,11 @@
+     if(status==ASTER_OK){
+@@ -167,6 +172,8 @@
+     }
+     return status;
+ }
++static AsterStatus install(WebFont *f,const char *path,const unsigned char *bytes,size_t length)
++{return install_source(f,path,bytes,length,NULL);}
+ typedef struct {CssFontObject *object;bool active;} ActiveFont;
+ static AsterStatus active_font(CssFontObject *object,void *context)
+ {ActiveFont *check=context;if(check->object==object)check->active=true;return ASTER_OK;}
+@@ -216,11 +223,20 @@
+     const HtmlBuffer *base=f->object->sheet?&f->object->sheet->base:&f->object->base;
+     for(;f->source<f->object->face.source_count;++f->source,f->deadline=0){
+         CssFontSource *source=&f->object->face.sources[f->source];
+-        /* There is no platform installed-font database in Aster. local()
+-         * currently follows the unavailable-source path to the next URL. */
+-        if(source->local)continue;
++        AsterStringView raw={html_string(&source->value),source->value.length};
++        if(source->local){
++            if(!s->resolve_local)continue;
++            AsterFontStream stream={0};
++            AsterStatus local=s->resolve_local(s->local_context,raw,&stream);
++            if(local==ASTER_OK){
++                local=install_source(f,NULL,NULL,0,&stream);
++                if(local!=ASTER_OK && stream.close)stream.close(stream.context);
++            }
++            if(local==ASTER_NOMEM || local==ASTER_LIMIT)return local;
++            if(local==ASTER_OK)return schedule_display(s);
++            continue;
++        }
+         HtmlBuffer url={0};
+-        AsterStringView raw={html_string(&source->value),source->value.length};
+         AsterStatus status=web_data_url_name(a,raw,&url);
+         if(status!=ASTER_NOT_FOUND){
+             if(status==ASTER_OK){
+@@ -258,9 +274,11 @@
  }
  static double clamp(double value,const double range[2])
  {return fmin(fmax(value,range[0]),range[1]);}
@@ -1568,7 +1637,7 @@
      out[1]=view_font_style_distance(style,angle,(ViewFontStyle)f->style,clamp(style==VIEW_FONT_NORMAL?0:style==VIEW_FONT_ITALIC?14:angle,f->angle));
      out[2]=view_font_weight_distance(weight,clamp(weight,f->weight));
  }
-@@ -288,18 +291,18 @@
+@@ -288,18 +306,18 @@
      uint32_t layer=font->object->connected?font->object->layer:UINT32_MAX;
      return ((uint64_t)layer<<32)|font->order;
  }
@@ -1590,7 +1659,7 @@
          if(!next)break;before=face_order(next);if(metrics && !in_range(&next->object->face,0x20))continue;
          bool needed=false;
          if(request)for(size_t i=0;i<request->count;++i)if(!request->clusters[i].resolved){bool any,all;
-@@ -391,7 +394,7 @@
+@@ -391,7 +409,7 @@
          const char *name=html_string(&families->names)+part.offset;double best[3]={INFINITY,INFINITY,INFINITY};
          for(unsigned pass=0;pass<2;++pass)for(size_t j=0;j<c.count && status==ASTER_OK;++j){
              WebFont *f=c.entries[j];if(!f || f->folded.length!=part.length || memcmp(html_string(&f->folded),name,part.length))continue;
@@ -1599,7 +1668,7 @@
              if(!pass){if(compare(value,best)<0)memcpy(best,value,sizeof(best));continue;}
              if(compare(value,best))continue;
              for(size_t at=0;at<text.length;){
-@@ -403,10 +406,12 @@
+@@ -403,10 +421,13 @@
      }
      aster_free(v->owner,c.entries);view_font_families_release(families);view_font_families_clear(&cache);css_computed_destroy(style);return status;
  }
@@ -1609,6 +1678,7 @@
      ViewWebFonts *s=aster_allocate(v->owner,sizeof(*s));if(!s)return ASTER_NOMEM;
 -    *s=(ViewWebFonts){.view=v,.download_limit=limit?limit:2u*1024u*1024u};*out=s;
 +    *s=(ViewWebFonts){.view=v,
++        .resolve_local=config->resolve_local_font,.local_context=config->host_fonts_context,
 +        .download_limit=config->font_download_bytes?config->font_download_bytes:2u*1024u*1024u,
 +        .sfnt_limit=config->font_sfnt_bytes?config->font_sfnt_bytes:64u*1024u*1024u};*out=s;
      return ASTER_OK;

@@ -48,6 +48,12 @@ build/web/xfont-cache-check build/web/runtime/text-fixtures/app
 python3 integration/aster/cache_compare.py build/before build/after
 ```
 
+### 网页访问本机字体
+
+`AsterViewConfig.resolve_local_font` 默认为空。宿主按自己的授权范围决定是否设置，回调参数为 `host_fonts_context`、字体名和输出 `AsterFontStream`。只按[完整字体名或 PostScript 名](https://www.w3.org/TR/css-fonts-4/#src-desc)匹配，网页输入不作为文件路径。授权仅作用于当前视图，子框架默认没有该回调。
+
+返回 `ASTER_OK` 即转交一次流的关闭责任。注册失败会立即关闭，成功后在字体卸载或实例销毁时关闭。其余返回值由宿主自行清理。缺失、拒绝、文件无效或超过字体大小限制时继续尝试声明的来源。字体只在需要时打开，仍遵循 `unicode-range`。验证可运行 `xfont-local-check build/web/runtime/text-fixtures/app`。
+
 ### Web 字体的内存
 
 内存中的 WOFF 和 WOFF2 输入只借用到注册结束。FreeType 生成独立 SFNT 流后，Aster 立即放弃压缩输入。普通 TTF、OTF 内存注册保留自有副本，路径和宿主流仍可按页读取。
