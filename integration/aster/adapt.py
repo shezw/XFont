@@ -16,16 +16,25 @@ def edit(begin, end, replacement):
 if src.name == "layout.c":
     edit("    hb_buffer_clear_contents(buffer);",
          "    if (!hb_buffer_allocation_successful(buffer) || t->scope.failed) {",
-         """    bool shaped = xf_hb_run32(af->hb, buffer, w->cp+line_start,
+         """#ifdef ASTER_XFONT_BROWSER
+    bool shaped = xfont_run(af->hb, buffer, w->cp+line_start,
+        line_end-line_start, run.start-line_start, run.end-run.start,
+        (w->levels[run.start]&1) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR,
+        w->script[run.start],hb_language_from_string(lang_str,-1),&style->source->ot);
+#else
+    bool shaped = xf_hb_run32(af->hb, buffer, w->cp+line_start,
         line_end-line_start, run.start-line_start, run.end-run.start,
         (w->levels[run.start]&1) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR,
         w->script[run.start], hb_language_from_string(lang_str,-1));
+#endif
 #ifdef XFONT_AUDIT
     if (shaped) xf_audit_run(buffer, w->cp+line_start, line_end-line_start);
 #endif
 """)
     text = text.replace("if (!hb_buffer_allocation_successful(buffer) || t->scope.failed)",
                         "if (!shaped || t->scope.failed)", 1)
+    if (src.parent/"xfont_shape.h").exists():
+        text = '#include "xfont_shape.h"\n' + text
 elif src.name == "raster.c":
     edit("    bool embolden=glyph->bold;", "    if (error) return aster_text_error(t,ASTER_CORRUPT);",
          """    FT_Error error = xf_ft_render(face,glyph->glyph,raster_size,glyph->bold);

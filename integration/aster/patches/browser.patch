@@ -1,0 +1,334 @@
+--- a/include/aster/text.h
++++ b/include/aster/text.h
+@@ -3,6 +3,7 @@
+ #ifndef ASTER_TEXT_H
+ #define ASTER_TEXT_H
+ #include "graphics.h"
++#include "xfont_options.h"
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -30,6 +31,7 @@
+     bool single_line; /* Canvas: one bidi line, including Unicode paragraph controls. */
+     bool synthetic_bold; /* Embolden regular faces when CSS requests a bold weight. */
+     float first_line_indent; /* Logical inline-start offset in pixels, applied once per paragraph. */
++    AsterOTOptions ot;
+ } AsterTextStyle;
+ typedef enum { ASTER_TEXT_SPAN,ASTER_TEXT_INLINE_START,ASTER_TEXT_INLINE_END } AsterTextSpanKind;
+ typedef struct {
+--- a/src/css/block_serialize.c
++++ b/src/css/block_serialize.c
+@@ -144,6 +144,16 @@
+     if (any_wide) return all_wide ? css_entry_serialize(b,first,false,out) : ASTER_OK;
+     if (p==CSS_ALL) return ASTER_OK;
+     HtmlBuffer parts[12]={0}; AsterStatus status=ASTER_OK;
++    if(p==CSS_FONT){
++        for(size_t i=5;i<count;++i){
++            HtmlBuffer extra={0};
++            AsterStatus check=css_entry_serialize(b,&b->entries[indexes[i]],false,&extra);
++            bool initial=check==ASTER_OK && !strcmp(html_string(&extra),css_property_initial(properties[i]));
++            html_buffer_free(b->owner,&extra);
++            if(!initial)return check;
++        }
++        count=5;
++    }
+     if (count>12) return ASTER_INVALID;
+     for (size_t i=0;i<count && status==ASTER_OK;++i) status=css_entry_serialize(b,&b->entries[indexes[i]],false,&parts[i]);
+     if (status==ASTER_OK) {
+--- a/src/css/computed.c
++++ b/src/css/computed.c
+@@ -8,6 +8,7 @@
+ #include "../svg/style.h"
+ #endif
+ #include "serialize.h"
++#include "xfont_css.h"
+ #include "content.h"
+ #include "shadow.h"
+ #include "filter.h"
+@@ -440,6 +441,30 @@
+             *out=(CssComputedValue){.kind=CSS_COMPUTED_NUMBER,.modifier=1,.data.number=fmax(0,finite_value(n.value))}; return ASTER_OK;
+         }
+         return dimension(a,s,r,CSS_LENGTH_VALUE,info->flags,context,true,out);
++    }
++    case CSS_GRAMMAR_OT_VARIANT:
++    case CSS_GRAMMAR_OT_SETTINGS: {
++        AsterOTSetting items[ASTER_OT_LIMIT];
++        unsigned count=0;uint32_t flags=0;
++        bool list=info->grammar==CSS_GRAMMAR_OT_SETTINGS;
++        if(list ? !xfont_list(s,r,p==CSS_FONT_VARIATION_SETTINGS,items,&count)
++                : !xfont_variant(s,r,p,&flags))return ASTER_INVALID;
++        HtmlBuffer text={0};
++        AsterStatus result=css_serialize_tokens(a,s,r,true,false,&text);
++        if(result==ASTER_OK){
++            size_t offset=xfont_aligned(text.length+1);
++            CssComputedText *value=aster_allocate(a,sizeof(*value)+offset+count*sizeof(*items));
++            if(!value)result=ASTER_NOMEM;
++            else{
++                *value=(CssComputedText){.owner=a,.references=1,.length=text.length};
++                memcpy(value->data,html_string(&text),text.length+1);
++                if(count)memcpy(value->data+offset,items,count*sizeof(*items));
++                *out=(CssComputedValue){.kind=CSS_COMPUTED_TEXT,.keyword=(uint16_t)(list?count:flags),
++                        .modifier=(uint16_t)(flags>>16),.data.text=value};
++            }
++        }
++        html_buffer_free(a,&text);
++        return result;
+     }
+     case CSS_GRAMMAR_FONT_FAMILY: return text_value(a,s,r,element,false,out);
+     case CSS_GRAMMAR_CONTENT: return text_value(a,s,r,element,true,out);
+--- a/src/css/computed_serialize.c
++++ b/src/css/computed_serialize.c
+@@ -220,6 +220,13 @@
+     if (p<CSS_LONGHAND_COUNT) return longhand(s,p,resolve,context,out);
+     if(p==CSS_GRID || p==CSS_GRID_TEMPLATE)return css_grid_definition_resolved(s,p,NULL,NULL,out);
+     CssProperty properties[CSS_LONGHAND_COUNT]; size_t count=css_property_longhands(p,properties);
++    if(p==CSS_FONT){
++        for(size_t i=5;i<count;++i){
++            const CssComputedValue *v=css_computed_value(s,properties[i]);
++            if(!v || v->kind!=CSS_COMPUTED_KEYWORD || v->keyword)return ASTER_OK;
++        }
++        count=5;
++    }
+     if (count>12) return ASTER_INVALID;
+     HtmlBuffer parts[12]={0}; AsterStatus status=ASTER_OK;
+     if (p==CSS_BORDER_RADIUS) {
+--- a/src/css/properties.c
++++ b/src/css/properties.c
+@@ -3,6 +3,7 @@
+ #include "grid_definition.h"
+ #include "aspect_ratio.h"
+ #include "properties.h"
++#include "xfont_css.h"
+ #include "transform.h"
+ #include "motion.h"
+ #include "variables.h"
+@@ -360,6 +361,8 @@
+         count=components(s,r,parts,2); if (count!=2) return false;
+         if (keyword(s,parts[0],"safe unsafe")) return keyword(s,parts[1],"start end center flex-start flex-end self-start self-end left right") && keyword(s,parts[1],p->keywords);
+         return id!=CSS_JUSTIFY_CONTENT && keyword(s,parts[0],"first last") && ident(s,parts[1],"baseline");
++    case CSS_GRAMMAR_OT_VARIANT:return xfont_variant(s,r,id,NULL);
++    case CSS_GRAMMAR_OT_SETTINGS:return xfont_list(s,r,id==CSS_FONT_VARIATION_SETTINGS,NULL,NULL);
+     case CSS_GRAMMAR_FONT_FAMILY: return family(s,r);
+     case CSS_GRAMMAR_FONT_WEIGHT:
+         return numeric(s,r,CSS_NUMBER_VALUE,NONNEG,&n) && (n.math || (n.value>=1 && n.value<=1000));
+@@ -435,6 +438,7 @@
+     } else if (p==CSS_FONT) {
+         const CssProperty parts[]={CSS_FONT_STYLE,CSS_FONT_WEIGHT,CSS_FONT_SIZE,CSS_LINE_HEIGHT,CSS_FONT_FAMILY};
+         for (size_t i=0;i<5;++i) reset(out,parts[i],p);
++        for(CssProperty i=CSS_FONT_KERNING;i<=CSS_FONT_VARIANT_POSITION;++i)reset(out,i,p);
+     } else if (p==CSS_FLEX) {
+         reset(out,CSS_FLEX_GROW,p); reset(out,CSS_FLEX_SHRINK,p); reset(out,CSS_FLEX_BASIS,p);
+     } else if (p==CSS_FLEX_FLOW) { reset(out,CSS_FLEX_DIRECTION,p); reset(out,CSS_FLEX_WRAP,p); }
+--- a/src/css/properties.def
++++ b/src/css/properties.def
+@@ -180,6 +180,15 @@
+ P(VIEW_TRANSITION_NAME,"view-transition-name","none",CONTAINER_NAME,0,"none")
+ P(TABLE_LAYOUT,"table-layout","auto",KEYWORD,0,"auto fixed")
+ P(CLIP_PATH,"clip-path","none",CLIP_PATH,0,"none")
++P(FONT_KERNING,"font-kerning","auto",KEYWORD,INHERITED,"auto normal none")
++P(FONT_FEATURE_SETTINGS,"font-feature-settings","normal",OT_SETTINGS,INHERITED,"normal")
++P(FONT_VARIATION_SETTINGS,"font-variation-settings","normal",OT_SETTINGS,INHERITED,"normal")
++P(FONT_OPTICAL_SIZING,"font-optical-sizing","auto",KEYWORD,INHERITED,"auto none")
++P(FONT_VARIANT_LIGATURES,"font-variant-ligatures","normal",OT_VARIANT,INHERITED,"normal")
++P(FONT_VARIANT_CAPS,"font-variant-caps","normal",OT_VARIANT,INHERITED,"normal")
++P(FONT_VARIANT_NUMERIC,"font-variant-numeric","normal",OT_VARIANT,INHERITED,"normal")
++P(FONT_VARIANT_EAST_ASIAN,"font-variant-east-asian","normal",OT_VARIANT,INHERITED,"normal")
++P(FONT_VARIANT_POSITION,"font-variant-position","normal",OT_VARIANT,INHERITED,"normal")
+ P(CLIP,"clip","auto",CLIP,0,"auto")
+ #if SVG_ENABLE
+ P(FILL,"fill","black",SVG_PAINT,INHERITED,"none")
+--- a/src/css/properties.h
++++ b/src/css/properties.h
+@@ -29,7 +29,7 @@
+ typedef enum { CSS_WIDE_NONE,CSS_INITIAL,CSS_INHERIT,CSS_UNSET,CSS_REVERT,CSS_REVERT_LAYER } CssWide;
+ typedef enum {
+     CSS_GRAMMAR_KEYWORD,CSS_GRAMMAR_COLOR,CSS_GRAMMAR_LENGTH,CSS_GRAMMAR_NUMBER,CSS_GRAMMAR_INTEGER,
+-    CSS_GRAMMAR_RADIUS,CSS_GRAMMAR_ALIGN,CSS_GRAMMAR_FONT_FAMILY,CSS_GRAMMAR_FONT_WEIGHT,
++    CSS_GRAMMAR_RADIUS,CSS_GRAMMAR_ALIGN,CSS_GRAMMAR_OT_SETTINGS,CSS_GRAMMAR_OT_VARIANT,CSS_GRAMMAR_FONT_FAMILY,CSS_GRAMMAR_FONT_WEIGHT,
+     CSS_GRAMMAR_FONT_STYLE,CSS_GRAMMAR_LINE_HEIGHT,CSS_GRAMMAR_TRANSFORM,CSS_GRAMMAR_TRANSLATE,CSS_GRAMMAR_ROTATE,CSS_GRAMMAR_SCALE,CSS_GRAMMAR_ORIGIN,CSS_GRAMMAR_CONTENT,CSS_GRAMMAR_MOTION,CSS_GRAMMAR_SHADOW,CSS_GRAMMAR_TEXT_SHADOW,CSS_GRAMMAR_BACKGROUND,CSS_GRAMMAR_FILTER,CSS_GRAMMAR_GRID_TRACKS,CSS_GRAMMAR_GRID_LINE,CSS_GRAMMAR_GRID_FLOW,CSS_GRAMMAR_GRID_AREAS,CSS_GRAMMAR_POSITION,CSS_GRAMMAR_OBJECT_FIT,CSS_GRAMMAR_ASPECT_RATIO,CSS_GRAMMAR_SCROLLBAR_GUTTER,CSS_GRAMMAR_TEXT_DECORATION_LINE,CSS_GRAMMAR_CONTAIN,CSS_GRAMMAR_COLOR_SCHEME,CSS_GRAMMAR_CONTAINER_NAME,CSS_GRAMMAR_SCROLL_SNAP_TYPE,CSS_GRAMMAR_SCROLL_SNAP_ALIGN,CSS_GRAMMAR_CLIP_PATH,CSS_GRAMMAR_CLIP
+ #if SVG_ENABLE
+     ,CSS_GRAMMAR_SVG_PAINT,CSS_GRAMMAR_SVG_LENGTH,CSS_GRAMMAR_SVG_REFERENCE
+--- a/src/text/layout.c
++++ b/src/text/layout.c
+@@ -406,7 +406,7 @@
+     bool bold=emit && style->source->synthetic_bold && !(af->face->style_flags & FT_STYLE_FLAG_BOLD);
+     float scale=style->size<64 ? style->size/64.0f : 1.0f;
+     size_t run_len=run.end-run.start;
+-    bool cacheable=!w->edges.count && !l->carets && !(w->levels[run.start]&1) &&
++    bool cacheable=!aster_ot_active(&style->source->ot) && !w->edges.count && !l->carets && !(w->levels[run.start]&1) &&
+                    run.start==line_start && run.end==line_end &&
+                    run_len>0 && run_len<=TEXT_SHAPE_CACHE_MAX_LEN;
+     const char *lang_str=style->source->language ? style->source->language : "und";
+@@ -564,7 +564,7 @@
+     if (a->source->object || b->source->object) return false;
+     if (a==b) return true;
+     const char *al=a->source->language ? a->source->language : "und",*bl=b->source->language ? b->source->language : "und";
+-    return a->size==b->size && !strcmp(al,bl);
++    return a->size==b->size && !strcmp(al,bl) && aster_ot_same(&a->source->ot,&b->source->ot);
+ }
+ static AsterStatus shape_line(AsterTextLayout *l, TextWork *w, const TextStyle *styles,
+                              size_t start, size_t end, TextBidiBase base,
+@@ -610,7 +610,7 @@
+ static bool prepare_style(AsterText *t,const AsterTextStyle *source,TextStyle *out)
+ {
+     if (!source || !isfinite(source->size) || source->size<0 || source->size>4096 ||
+-        !isfinite(source->line_height) || source->line_height<0 || source->font_count>ASTER_MAX_FONTS ||
++        !aster_ot_valid(&source->ot) || !isfinite(source->line_height) || source->line_height<0 || source->font_count>ASTER_MAX_FONTS ||
+         (source->font_count && !source->fonts)) return false;
+     if (source->object && (!isfinite(source->object->advance) || !isfinite(source->object->ascent) || !isfinite(source->object->descent))) return false;
+     *out=(TextStyle){.source=source,.size=(int)lroundf(source->size*64)};
+@@ -1273,7 +1273,7 @@
+     uint64_t ic_hash=0;
+     uint8_t ic_flags=0,ic_lang_len=0;
+     const char *ic_lang="und";
+-    if (!hidden_count && length<=sizeof(t->intrinsic_cache[0].text) &&
++    if (!aster_ot_active(&styles[0].source->ot) && !hidden_count && length<=sizeof(t->intrinsic_cache[0].text) &&
+         (span_count==0 || (span_count==1 && spans[0].kind==ASTER_TEXT_SPAN && !spans[0].style.object)) &&
+         styles[0].font_count<=4) {
+         const AsterTextStyle *ts=styles[0].source;
+--- a/src/text/layout_cache.c
++++ b/src/text/layout_cache.c
+@@ -29,6 +29,11 @@
+ #define FIELD(k,v) bytes(k,&(v),sizeof(v))
+ static void style(Key *k,const AsterTextStyle *s)
+ {
++    if(!aster_ot_valid(&s->ot)){k->valid=false;return;}
++    FIELD(k,s->ot.variants);FIELD(k,s->ot.kerning);FIELD(k,s->ot.optical);
++    FIELD(k,s->ot.count);FIELD(k,s->ot.axis_count);
++    bytes(k,s->ot.features,s->ot.count*sizeof(*s->ot.features));
++    bytes(k,s->ot.axes,s->ot.axis_count*sizeof(*s->ot.axes));
+     FIELD(k,s->size);FIELD(k,s->max_width);FIELD(k,s->line_height);FIELD(k,s->direction);FIELD(k,s->align);FIELD(k,s->first_line_indent);
+     unsigned flags=s->line_height_set | (s->trim_spaces<<1) | (s->nowrap<<2) |
+         (s->caret_mapping<<3) | (s->pixel_metrics<<4) | ((s->object!=NULL)<<5) | (s->single_line<<6) | (s->synthetic_bold<<7);
+--- a/src/view/control.c
++++ b/src/view/control.c
+@@ -52,7 +52,7 @@
+ static AsterStatus font(AsterView *v,ViewNode *n,uint32_t ids[32],AsterTextStyle *s,AsterFontMetrics *metrics)
+ {
+     AsterStatus status=view_fonts_require_metrics(v->fonts,n->style);
+-    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,NULL,ids,32,s);
++    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,view_font_language(n->node),ids,32,s);
+     if(status==ASTER_OK&&metrics)status=aster_text_font_metrics(v->text,ids[0],s->size,metrics);
+     return status;
+ }
+@@ -163,7 +163,7 @@
+     uint32_t ids[32];
+     AsterTextStyle s;
+     status=view_fonts_require_metrics(v->fonts,style);
+-    if(status==ASTER_OK)status=view_fonts_style(v->fonts,style,NULL,ids,32,&s);
++    if(status==ASTER_OK)status=view_fonts_style(v->fonts,style,view_font_language(n->node),ids,32,&s);
+     HtmlBuffer text={0};
+     if(status==ASTER_OK)status=view_control_display(v->owner,raw,area,&text);
+     if(status==ASTER_OK)status=control_text_layout(v,n,style,&s,&text,area,false,&n->control->placeholder);
+--- a/src/view/fonts.c
++++ b/src/view/fonts.c
+@@ -1,6 +1,9 @@
+ /* Aster | A S T E R | 2026-11-16
+  * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
+ #include "fonts.h"
++#include "../css/xfont_css.h"
++#include "../css/computed_value.h"
++#include "dom_internal.h"
+ #include "font_family.h"
+ #include "internal.h"
+ #include "cutils.h"
+@@ -317,6 +320,20 @@
+         roundf(metrics.ascent)+roundf(metrics.descent)+roundf(metrics.line_height-metrics.ascent-metrics.descent)};
+     return status;
+ }
++const char *view_font_language(AsterNode *node)
++{
++    for (;node;node=node->parent) {
++        AsterStringView value=aster_node_attribute(node,"lang",NULL); if (value.length) return value.data;
++    }
++    return "und";
++}
++static const AsterOTSetting *font_settings(const CssComputed *s,CssProperty p,uint8_t *count)
++{
++    const CssComputedValue *v=css_computed_value(s,p);
++    if(v->kind!=CSS_COMPUTED_TEXT)return NULL;
++    *count=(uint8_t)v->keyword;
++    return (const AsterOTSetting *)(const void *)(v->data.text->data+xfont_aligned(v->data.text->length+1));
++}
+ AsterStatus view_fonts_style(ViewFonts *set,const CssComputed *style,const char *language,
+     uint32_t *fonts,size_t capacity,AsterTextStyle *out)
+ {
+@@ -327,5 +344,13 @@
+         .direction=style->values[CSS_DIRECTION].keyword==1 ? ASTER_DIRECTION_RTL : ASTER_DIRECTION_LTR,
+         .language=language,.fonts=fonts,.font_count=count,
+         .synthetic_bold=style->values[CSS_FONT_WEIGHT].data.number>=600};
++    out->ot.kerning=(uint8_t)css_computed_value(style,CSS_FONT_KERNING)->keyword;
++    out->ot.optical=(uint8_t)css_computed_value(style,CSS_FONT_OPTICAL_SIZING)->keyword;
++    for(CssProperty p=CSS_FONT_VARIANT_LIGATURES;p<=CSS_FONT_VARIANT_POSITION;++p){
++        const CssComputedValue *v=css_computed_value(style,p);
++        if(v->kind==CSS_COMPUTED_TEXT)out->ot.variants|=v->keyword|((uint32_t)v->modifier<<16);
++    }
++    out->ot.features=font_settings(style,CSS_FONT_FEATURE_SETTINGS,&out->ot.count);
++    out->ot.axes=font_settings(style,CSS_FONT_VARIATION_SETTINGS,&out->ot.axis_count);
+     return ASTER_OK;
+ }
+--- a/src/view/fonts.h
++++ b/src/view/fonts.h
+@@ -6,6 +6,7 @@
+ #include "aster/text.h"
+ #include "../text/visibility.h"
+ typedef struct ViewFonts ViewFonts;
++const char *view_font_language(AsterNode *);
+ typedef enum { VIEW_FONT_NORMAL,VIEW_FONT_ITALIC,VIEW_FONT_OBLIQUE } ViewFontStyle;
+ typedef struct {AsterStringView text;bool resolved,blocked;} ViewFontCluster;
+ typedef struct {TextHiddenRange *ranges;size_t count,capacity;} ViewFontVisibility;
+--- a/src/view/image.c
++++ b/src/view/image.c
+@@ -26,7 +26,7 @@
+     if(!raw.length)return ASTER_OK;
+     uint32_t fonts[32];AsterTextStyle style;
+     HtmlBuffer text={0};AsterStatus status=view_control_display(v->owner,raw,false,&text);
+-    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,NULL,fonts,32,&style);
++    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,view_font_language(n->node),fonts,32,&style);
+     if(status!=ASTER_OK){html_buffer_free(v->owner,&text);return status;}
+     AsterTextLayout *layout=NULL;style.nowrap=true;style.pixel_metrics=true;
+     if(status==ASTER_OK)status=view_fonts_layout(v->fonts,n->style,html_string(&text),text.length,&style,&layout);
+--- a/src/view/media_control.c
++++ b/src/view/media_control.c
+@@ -252,7 +252,7 @@
+     uint32_t ids[32];
+     AsterTextStyle style;
+     AsterStatus st = view_fonts_require_metrics(v->fonts, n->style);
+-    if (st == ASTER_OK) st = view_fonts_style(v->fonts, n->style, NULL, ids, 32, &style);
++    if (st == ASTER_OK) st = view_fonts_style(v->fonts, n->style, view_font_language(n->node), ids, 32, &style);
+     if (st != ASTER_OK) return st;
+     style.size = size;
+     style.line_height = size * 1.25f;
+--- a/src/view/paragraph.c
++++ b/src/view/paragraph.c
+@@ -159,17 +159,11 @@
+     }
+     return ASTER_OK;
+ }
+-static const char *language(AsterNode *node)
+-{
+-    for (;node;node=node->parent) {
+-        AsterStringView value=aster_node_attribute(node,"lang",NULL); if (value.length) return value.data;
+-    }
+-    return "und";
+-}
++
+ AsterStatus view_paragraph_text_style(AsterView *v,uint32_t index,uint32_t *fonts,AsterTextStyle *style)
+ {
+     const CssComputed *s=v->nodes[index].style;
+-    AsterStatus status=view_fonts_style(v->fonts,s,language(v->nodes[index].node),fonts,32,style); if (status!=ASTER_OK) return status;
++    AsterStatus status=view_fonts_style(v->fonts,s,view_font_language(v->nodes[index].node),fonts,32,style); if (status!=ASTER_OK) return status;
+     style->pixel_metrics=true;
+     if (view_kw_is(s,CSS_LINE_HEIGHT,0)) { style->line_height=0; style->line_height_set=false; }
+     uint16_t ws=s->values[CSS_WHITE_SPACE].keyword;
+--- a/src/view/select.c
++++ b/src/view/select.c
+@@ -65,7 +65,7 @@
+ static AsterStatus font(AsterView *v,ViewNode *n,uint32_t ids[32],AsterTextStyle *style)
+ {
+     AsterStatus status=view_fonts_require_metrics(v->fonts,n->style);
+-    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,NULL,ids,32,style);
++    if(status==ASTER_OK)status=view_fonts_style(v->fonts,n->style,view_font_language(n->node),ids,32,style);
+     style->nowrap=true;style->pixel_metrics=true;return status;
+ }
+ static AsterStatus label(AsterNode *n,HtmlBuffer *text)

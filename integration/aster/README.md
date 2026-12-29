@@ -4,6 +4,17 @@
 
 CMake 在构建目录生成 layout.c、raster.c 的适配副本，保留上游文件。适配依赖 Aster 内部接口，遇到不识别的源码版本会停止配置。只使用预排版资产的设备可独立链接 [CX 读取器](../../src/xfont.cx)。
 
+## 浏览器接入
+
+宿主只替换塑形和栅格化调用时可以直接指向 Aster。需要网页 CSS、表单语言和缓存联动时，先在 XFont 根目录准备一份独立源码树。脚本要求新目录，按补丁顺序应用，无法匹配时停止。它不修改 Aster 原目录。
+
+```sh
+python3 integration/aster/prepare.py "$ASTER" build/aster-browser
+export ASTER="$PWD/build/aster-browser"
+```
+
+浏览器版本将 `font-kerning`、`font-feature-settings` 和 `font-variant-ligatures/caps/numeric/east-asian/position` 对应的长属性传给同一次 HarfBuzz 塑形。每个显式列表最多 32 项，靠后的显式设置覆盖高层选项和同名项。不使用这些属性时无需为每个 CSS 节点分配额外的选项表。布局缓存比较设置内容，短文本和固有宽度缓存遇到非默认设置时绕过。输入框、占位符、多行文本框、下拉框及图片替代文字沿用节点语言。补丁基于 Aster fe9dab9 的本地开发树，沿用其 [BSD-3-Clause](patches/LICENSE) 许可，原版权声明随源码树保留。
+
 ## 构建
 
 在 XFont 目录执行。提前准备好 Aster 依赖、XJS 的同版本 libxjs.a、Python 3、`hb-subset` 和 `hb-shape`。安装 FFmpeg 后还会导出 PNG。变量 `ASTER`、`XJS`、`ROMAN`、`SAMPLES` 分别指向四个项目的根目录，使用绝对路径。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。
@@ -20,12 +31,16 @@ cmake -S "$ASTER" -B build/web -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/web --target aster_view_demo aster_text_fixtures -j 8
 python3 integration/aster/drivers.py "$ASTER" build/web
 python3 integration/aster/test_assets.py
+# 使用上面的浏览器源码树时额外运行。
+python3 integration/aster/browser.py build/web/xf-drivers/xfont build/web/runtime/text-fixtures/app
 python3 integration/aster/samples.py --apps "$SAMPLES/apps" \
   --control build/web/xf-drivers/control --xfont build/web/xf-drivers/xfont \
   --fonts build/web/runtime/text-fixtures/app --out build/release --compact
 ```
 
 产品构建关闭 `XFONT_AUDIT`。它只为测试记录塑形次数、缺字码位和位图加载。测试驱动使用实际引擎与页面，双方在每个宿主循环推进相同的 50 ms，防止转场或动效造成随机像素差异。对照程序优先链接 Aster 原始 layout.c 和 raster.c。每次从初始页面重放一次点击，到第 12 帧读取最终画面，要求切页后发生新的塑形。首屏只取第 1 帧。时间固定的驱动不用于性能计时。
+
+测试浏览器集成的全部差异时，另用同一 XJS、Roman 和编译选项构建未经处理的 Aster，省略 `CMAKE_PROJECT_Aster_INCLUDE` 和 `XFONT_AUDIT`，再对该构建运行 `drivers.py`，将其 `xf-drivers/control` 传给 `samples.py --control`。`browser.py` 以本地 Noto 字体复测 195 px 容器内的换行、连字、同页不同样式、非法值、继承与日文控件的实际字形编号。
 
 ## 应用字体打包
 

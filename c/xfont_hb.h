@@ -28,6 +28,13 @@ bool xf_hb_shape(XF_HB *ctx, const char *utf8, size_t bytes,
 bool xf_hb_run32(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
                  size_t total, size_t start, size_t length, hb_direction_t direction,
                  hb_script_t script, hb_language_t language);
+/* Feature ranges use the same line-relative indices as output clusters. Pass
+ * HB_BUFFER_FLAG_PRODUCE_UNSAFE_TO_CONCAT for editable runs. BOT and EOT are
+ * derived from the selected range. The compatibility wrapper is horizontal. */
+bool xf_hb_run32_ex(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
+                    size_t total, size_t start, size_t length, hb_direction_t direction,
+                    hb_script_t script, hb_language_t language,
+                    const hb_feature_t *features, unsigned count, hb_buffer_flags_t extra);
 /* Face already sized to max(64, size26) by the owner. On success the FT slot
  * holds the rendered glyph. Keep the original FT error for host accounting. */
 FT_Error xf_ft_render(FT_Face face, uint32_t id, int32_t size26, bool bold);

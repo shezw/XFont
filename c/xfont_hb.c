@@ -47,18 +47,30 @@ bool xf_hb_shape(XF_HB *ctx, const char *utf8, size_t bytes,
 bool xf_hb_run32(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
                  size_t total, size_t start, size_t length, hb_direction_t direction,
                  hb_script_t script, hb_language_t language) {
+    return HB_DIRECTION_IS_HORIZONTAL(direction) &&
+        xf_hb_run32_ex(font,buffer,line,total,start,length,direction,script,language,
+                       NULL,0,HB_BUFFER_FLAG_DEFAULT);
+}
+
+bool xf_hb_run32_ex(hb_font_t *font, hb_buffer_t *buffer, const uint32_t *line,
+                    size_t total, size_t start, size_t length, hb_direction_t direction,
+                    hb_script_t script, hb_language_t language,
+                    const hb_feature_t *features, unsigned count, hb_buffer_flags_t extra) {
     if (!font || !buffer || !line || total > INT_MAX || !length || start > total ||
-        length > total-start || !HB_DIRECTION_IS_HORIZONTAL(direction)) return false;
+        length > total-start || !HB_DIRECTION_IS_VALID(direction) || (count && !features))
+        return false;
     hb_buffer_clear_contents(buffer);
     hb_buffer_set_direction(buffer, direction);
     hb_buffer_set_script(buffer, script);
     hb_buffer_set_language(buffer, language);
     hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
-    unsigned flags = start == 0 ? HB_BUFFER_FLAG_BOT : 0;
+    unsigned flags = (unsigned)extra & ~(HB_BUFFER_FLAG_BOT | HB_BUFFER_FLAG_EOT);
+    if (start == 0) flags |= HB_BUFFER_FLAG_BOT;
     if (length == total-start) flags |= HB_BUFFER_FLAG_EOT;
     hb_buffer_set_flags(buffer, (hb_buffer_flags_t)flags);
     hb_buffer_add_utf32(buffer, line, (int)total, (unsigned)start, (int)length);
-    hb_shape(font,buffer,NULL,0);
+    if (!count) hb_shape(font,buffer,NULL,0);
+    else if (!hb_shape_full(font,buffer,features,count,NULL)) return false;
     return hb_buffer_allocation_successful(buffer) &&
            hb_buffer_get_content_type(buffer)==HB_BUFFER_CONTENT_TYPE_GLYPHS;
 }
