@@ -1,7 +1,6 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "browser_internal.h"
-#include "live.h"
 #include <hb-ot.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -25,7 +24,7 @@ static void *reserve(void *data, size_t *capacity, size_t wanted, size_t unit) {
 XF_FontSet *xf_fonts_create(void) { return calloc(1,sizeof(XF_FontSet)); }
 void xf_fonts_destroy(XF_FontSet *set) {
     if (!set) return;
-    for (size_t i=0;i<set->count;i++) xf_live_close(set->faces[i].owner);
+    for (size_t i=0;i<set->count;i++) xf_instance_close(set->faces[i].owner);
     free(set->faces);
     free(set);
 }
@@ -37,14 +36,6 @@ bool xf_fonts_add(XF_FontSet *set, XF_HB *hb) {
     if (!p) return false;
     set->faces=p;
     set->faces[set->count++]=(XF_Entry){hb,NULL};
-    return true;
-}
-
-bool xf_fonts_add_path(XF_FontSet *set, const char *path, uint32_t px) {
-    if (!set) return false;
-    void *owner=xf_live_open(path,px);
-    if (!xf_fonts_add(set,xf_live_hb(owner))) { xf_live_close(owner); return false; }
-    set->faces[set->count-1].owner=owner;
     return true;
 }
 
@@ -128,7 +119,9 @@ static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_St
     XF_Match best=XF_MATCH_MISSING;
     bool ok=true;
     for (size_t i=0;i<r->fonts->count;i++) {
-        XF_HB *hb=r->fonts->faces[i].hb;
+        XF_Entry *entry=&r->fonts->faces[i];
+        if (!xf_instance_begin(entry)) { ok=false; break; }
+        XF_HB *hb=entry->hb;
         hb_codepoint_t gid=0;
         XF_Match match;
         if (n==1 && hb_font_get_nominal_glyph(hb->font,cp[0],&gid) && gid)
@@ -136,7 +129,7 @@ static bool choose_face(XF_GlyphRun *r, size_t at, const char *line, const XF_St
         else if (n==1 && !u_hasBinaryProperty((UChar32)cp[0],UCHAR_DEFAULT_IGNORABLE_CODE_POINT))
             match=XF_MATCH_MISSING;
         else match=xf_hb_match32(hb->font,hb->buffer,cp,n,&props,style->features,style->count);
-        if (match==XF_MATCH_ERROR) { ok=false; break; }
+        if (!xf_instance_ok(entry) || match==XF_MATCH_ERROR) { ok=false; break; }
         if (match>best) { best=match; c->face=(uint32_t)i; }
         if (best==XF_MATCH_FULL) break;
     }
@@ -192,7 +185,9 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
     XF_Cluster *cells=r->cells;
     XF_Cluster first=cells[a];
     uint32_t start=first.byte, end=cells[z].byte;
-    XF_HB *hb=r->fonts->faces[first.face].hb;
+    XF_Entry *entry=&r->fonts->faces[first.face];
+    if (!xf_instance_begin(entry)) return false;
+    XF_HB *hb=entry->hb;
     hb_buffer_t *b=hb->buffer;
     const bool back=HB_DIRECTION_IS_BACKWARD(s->direction);
     const bool vertical=HB_DIRECTION_IS_VERTICAL(s->direction);
@@ -205,8 +200,8 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
                 (end==(uint32_t)len?HB_BUFFER_FLAG_EOT:0) |
                 (s->editable?HB_BUFFER_FLAG_PRODUCE_UNSAFE_TO_CONCAT:0)));
     hb_buffer_add_utf8(b,line,len,start,(int)(end-start));
-    if (!hb_shape_full(hb->font,b,s->features,s->count,NULL) ||
-        !hb_buffer_allocation_successful(b)) return false;
+    bool shaped=hb_shape_full(hb->font,b,s->features,s->count,NULL);
+    if (!xf_instance_ok(entry) || !shaped || !hb_buffer_allocation_successful(b)) return false;
 
     unsigned count;
     const hb_glyph_info_t *info=hb_buffer_get_glyph_infos(b,&count);
@@ -278,7 +273,7 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
         int64_t start=cells[prev].caret,span=cells[k].caret-start;
         for (size_t j=prev+1;j<k;j++) cells[j].caret=start+divide(span,j-prev,k-prev);
     }
-    return true;
+    return xf_instance_ok(entry);
 }
 
 static bool compatible(XF_Cluster a, XF_Cluster b) {
@@ -333,7 +328,11 @@ const XF_Position *xf_run_at(const XF_GlyphRun *r, size_t i) {
 }
 bool xf_run_raster(const XF_GlyphRun *r, size_t i, XF_Glyph *g) {
     const XF_Position *p=xf_run_at(r,i);
-    if (!p || !g || !xf_hb_raster(r->fonts->faces[p->face].hb,p->id,g)) return false;
+    if (!p || !g) return false;
+    XF_Entry *entry=&r->fonts->faces[p->face];
+    if (!xf_instance_begin(entry)) return false;
+    bool raster=xf_hb_raster(entry->hb,p->id,g);
+    if (!xf_instance_ok(entry) || !raster) return false;
     g->cluster=p->start;
     g->advance=p->advance_x;
     g->offset_x=p->offset_x;

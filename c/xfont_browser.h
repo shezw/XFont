@@ -3,6 +3,7 @@
 #ifndef XFONT_BROWSER_H
 #define XFONT_BROWSER_H
 #include "xfont_hb.h"
+#include "xfont_source.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,26 @@ extern "C" {
  * Unicode script changes. The host resolves paragraph bidi and line breaks. */
 typedef struct XF_FontSet XF_FontSet;
 typedef struct XF_GlyphRun XF_GlyphRun;
+typedef struct XF_Face XF_Face;
+typedef struct {
+    size_t input_bytes, sfnt_bytes, freetype_bytes;
+} XF_Limits;
+typedef struct {
+    uint64_t bytes;
+    void *context;
+    /* Reads at most count bytes. A short read is retried. Zero means failure. */
+    size_t (*read)(void *, uint64_t offset, void *dst, size_t count);
+} XF_Stream;
+typedef struct {
+    uint32_t index; /* collection face */
+    uint32_t size_26_6;
+    const hb_variation_t *variations;
+    unsigned count;
+} XF_FontSpec;
+typedef struct {
+    size_t current, peak, instances; /* allocations charged to the FT library */
+    uint64_t input, bytes_read;
+} XF_FaceUsage;
 typedef struct {
     hb_direction_t direction;
     hb_script_t script;
@@ -43,6 +64,16 @@ XF_FontSet *xf_fonts_create(void);
 void xf_fonts_destroy(XF_FontSet *);
 bool xf_fonts_add(XF_FontSet *, XF_HB *face);
 bool xf_fonts_add_path(XF_FontSet *, const char *path, uint32_t px);
+XF_SourceStatus xf_fonts_load_path(XF_FontSet *, const char *path, uint32_t px);
+/* Explicit sources. Memory/stream bytes and context are borrowed until close.
+ * A path opens a private random-access file. The source can back independently
+ * sized instances with distinct variation coordinates. Close sets first. */
+XF_SourceStatus xf_face_memory(XF_Face **,const void *,size_t,XF_Limits);
+XF_SourceStatus xf_face_stream(XF_Face **,XF_Stream,XF_Limits);
+XF_SourceStatus xf_face_path(XF_Face **,const char *,XF_Limits);
+bool xf_face_close(XF_Face *); /* false while any attached set is alive */
+XF_FaceUsage xf_face_usage(const XF_Face *);
+XF_SourceStatus xf_fonts_add_face(XF_FontSet *,XF_Face *,const XF_FontSpec *);
 XF_GlyphRun *xf_run_create(void);
 void xf_run_destroy(XF_GlyphRun *);
 void xf_run_trim(XF_GlyphRun *); /* clear and release scratch and results */

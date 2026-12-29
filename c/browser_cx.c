@@ -1,14 +1,42 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "xfont_browser.h"
+#include "xfont_axes.h"
 #include <limits.h>
 #include <string.h>
 
 /* Keep generated CX layouts private. All arguments crossing this boundary
  * are scalar values, borrowed byte ranges or opaque handles. */
+void *xf_cx_face_file(const char *path,size_t input,size_t sfnt,size_t heap,uint32_t *status) {
+    XF_Face *face=NULL;
+    *status=xf_face_path(&face,path,(XF_Limits){input,sfnt,heap});
+    return face;
+}
+void *xf_cx_face_memory(const uint8_t *data,size_t size,size_t sfnt,size_t heap,uint32_t *status) {
+    XF_Face *face=NULL;
+    *status=xf_face_memory(&face,data,size,(XF_Limits){0,sfnt,heap});
+    return face;
+}
+bool xf_cx_face_close(void *face) { return xf_face_close(face); }
+size_t xf_cx_face_peak(void *face) { return xf_face_usage(face).peak; }
+uint32_t xf_cx_attach(void *set,void *face,uint32_t px,uint32_t index,const uint8_t *axes,size_t n) {
+    if (!px || px>4096 || n>INT_MAX) return XF_SOURCE_INVALID;
+    hb_variation_t values[XF_MAX_AXES];
+    XF_FontSpec spec={.size_26_6=px*64,.index=index,.variations=values};
+    for (size_t i=0;i<n;) {
+        size_t end=i;
+        while (end<n && axes[end]!=',') ++end;
+        if (end==i || end+1==n || spec.count==XF_MAX_AXES ||
+            !hb_variation_from_string((const char *)axes+i,(int)(end-i),values+spec.count))
+            return XF_SOURCE_INVALID;
+        ++spec.count;
+        i=end+1;
+    }
+    return xf_fonts_add_face(set,face,&spec);
+}
 void *xf_cx_set(void) { return xf_fonts_create(); }
 void xf_cx_set_close(void *p) { xf_fonts_destroy(p); }
-bool xf_cx_add(void *p, const char *path, uint32_t px) { return xf_fonts_add_path(p,path,px); }
+uint32_t xf_cx_add(void *p, const char *path, uint32_t px) { return xf_fonts_load_path(p,path,px); }
 void *xf_cx_run(void) { return xf_run_create(); }
 void xf_cx_run_close(void *p) { xf_run_destroy(p); }
 

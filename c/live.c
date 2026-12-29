@@ -1,5 +1,5 @@
 // Optional CX file-based owner. Scalars cross the ABI, generated CX struct layouts do not.
-#include "live.h"
+#include "xfont_hb.h"
 #include <limits.h>
 #include <stdlib.h>
 
@@ -8,10 +8,6 @@ typedef struct {
     FT_Face face;
     XF_HB hb;
 } Live;
-
-XF_HB *xf_live_hb(void *handle) {
-    return handle ? &((Live *)handle)->hb : NULL;
-}
 
 void xf_live_close(void *handle) {
     Live *s = handle;

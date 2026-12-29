@@ -3,9 +3,14 @@
 // Link xfont_browser. One font set can back multiple independently reusable runs.
 import xfont;
 
+extern "C" fn xf_cx_face_file(const char* path, usize input, usize sfnt, usize heap, u32* status) -> void*?;
+extern "C" fn xf_cx_face_memory(const u8* data, usize size, usize sfnt, usize heap, u32* status) -> void*?;
+extern "C" fn xf_cx_face_close(void* face) -> bool;
+extern "C" fn xf_cx_face_peak(void* face) -> usize;
+extern "C" fn xf_cx_attach(void* set, void* face, u32 px, u32 index, const u8* axes, usize n) -> u32;
 extern "C" fn xf_cx_set() -> void*?;
 extern "C" fn xf_cx_set_close(void* set);
-extern "C" fn xf_cx_add(void* set, const char* path, u32 px) -> bool;
+extern "C" fn xf_cx_add(void* set, const char* path, u32 px) -> u32;
 extern "C" fn xf_cx_run() -> void*?;
 extern "C" fn xf_cx_run_close(void* run);
 extern "C" fn xf_cx_shape(void* run, void* fonts, const u8* line, usize len,
@@ -20,8 +25,40 @@ extern "C" fn xf_cx_hit(void* run, i64 position, u32* byte) -> bool;
 extern "C" fn xf_cx_mask(void* run, usize index, i32* left, i32* top,
     usize* width, usize* height) -> const u8*?;
 
+pub struct XFontFace {
+    ro void*? handle;
+    ro u32 status; // 0 OK, 1 invalid, 2 limit, 3 I/O, 4 unsupported, 5 memory
+
+    fn open(const char* path, usize max_input = 0, usize max_sfnt = 0, usize max_ft = 0) -> bool {
+        if self.handle != null { return false; }
+        self.handle = xf_cx_face_file(path,max_input,max_sfnt,max_ft,&self.status);
+        return self.handle != null;
+    }
+
+    // Keep the original bytes immutable until close succeeds.
+    fn borrow(const u8[] bytes, usize max_sfnt = 0, usize max_ft = 0) -> bool {
+        if self.handle != null { return false; }
+        self.handle = xf_cx_face_memory(bytes.ptr,bytes.len,max_sfnt,max_ft,&self.status);
+        return self.handle != null;
+    }
+
+    fn peak() -> usize {
+        if let ctx = self.handle { return xf_cx_face_peak(ctx); }
+        return 0;
+    }
+
+    fn close() -> bool {
+        if let ctx = self.handle {
+            if !xf_cx_face_close(ctx) { return false; }
+            self.handle = null;
+        }
+        return true;
+    }
+}
+
 pub struct XFontSet {
     ro void*? handle;
+    ro u32 status;
 
     fn open() -> bool {
         if self.handle != null { return false; }
@@ -30,8 +67,19 @@ pub struct XFontSet {
     }
 
     fn add(const char* path, u32 px) -> bool {
-        if let ctx = self.handle { return xf_cx_add(ctx,path,px); }
-        return false;
+        self.status = 1;
+        if let ctx = self.handle { self.status = xf_cx_add(ctx,path,px); }
+        return self.status == 0;
+    }
+
+    fn attach(XFontFace face, u32 px, u32 index = 0, str axes = "") -> bool {
+        self.status = 1;
+        if let ctx = self.handle {
+            if let source = face.handle {
+                self.status = xf_cx_attach(ctx,source,px,index,axes.ptr,axes.len);
+            }
+        }
+        return self.status == 0;
     }
 
     fn close() {

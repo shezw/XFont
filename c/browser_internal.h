@@ -6,8 +6,11 @@
 
 typedef struct {
     XF_HB *hb;
-    void *owner;
+    struct XF_Instance *owner;
 } XF_Entry;
+void xf_instance_close(struct XF_Instance *);
+bool xf_instance_begin(XF_Entry *);
+bool xf_instance_ok(XF_Entry *);
 
 struct XF_FontSet {
     XF_Entry *faces;

@@ -36,13 +36,15 @@ endif()
 
 if(XFONT_BROWSER)
   find_package(ICU REQUIRED COMPONENTS uc i18n)
-  add_library(xfont_browser STATIC c/browser.c c/browser_cx.c c/source.c)
+  add_library(xfont_browser STATIC c/browser.c c/browser_cx.c c/source.c c/face.c c/axes.c)
   target_compile_features(xfont_browser PUBLIC c_std_11)
   target_link_libraries(xfont_browser PUBLIC xfont_hb PRIVATE ICU::uc ICU::i18n)
   set_target_properties(xfont_browser PROPERTIES POSITION_INDEPENDENT_CODE ON)
   if(XFONT_TOOLS)
     add_executable(xfont-browser-check tests/browser.c)
     target_link_libraries(xfont-browser-check PRIVATE xfont_browser)
+    add_executable(xfont-face-check tests/faces.c)
+    target_link_libraries(xfont-face-check PRIVATE xfont_browser)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/browser-example.c"
       COMMAND "${XFONT_CXC}" emit-c "${CMAKE_CURRENT_SOURCE_DIR}/examples/browser.cx"
               --root "${CMAKE_CURRENT_SOURCE_DIR}/src" -o "${CMAKE_CURRENT_BINARY_DIR}/browser-example.c"

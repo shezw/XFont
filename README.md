@@ -78,6 +78,15 @@ fn inspect_line(const char* latin, const char* cjk) {
 
 `caret` 和 `hit` 使用沿行向右或向下递增的 26.6 坐标。连字优先读取 GDEF 光标位置，没有可用数据时在字素间均分。字形位置保留 HarfBuzz 的 Y 轴向上约定。`glyph` 返回的遮罩借用字体槽，下一次使用同一字体前应完成合成。
 
+### 字体来源与实例
+
+单次使用可以直接 `fonts.add(path,32)`。同一文件需要多个字号、不同轴值或 TTC 索引时，先打开一个 `XFontFace`，再调用 `fonts.attach(face,32,index: 0,axes: "wght=650,wdth=90")`。每个实例保留独立的 FreeType 与 HarfBuzz 字体状态。轴值按字体范围截取，后面的同名项优先，某个后备字体没有的轴会跳过。最多 32 个轴。
+
+- `face.open(path,max_input: ...,max_sfnt: ...,max_ft: ...)` 依次限制源文件、展开后字体及该来源的 FreeType 分配。零表示不额外设限。较大的文件按需读取。
+- `face.borrow(bytes)` 借用只读字节。C 的 `xf_face_stream` 支持随机读取回调，允许短读。输入和回调上下文都应保持有效，直到 `face.close()` 返回成功。先关闭使用该来源的集合。来源和关联集合供同一线程顺序使用。
+- `face.peak()` 只计算 FreeType 分配及其块头。HarfBuzz、ICU、第三方解压器自身分配、调用方输入和输出数组另计。WOFF2 需要启用 Brotli 的 FreeType。头部检查用于识别容器和执行预算，不能代替对公网字体的净化与隔离。
+- `face.status` 记录打开结果，`fonts.status` 记录最近一次添加结果。0 成功，1 输入无效，2 超限，3 读取失败，4 后端不支持，5 内存分配失败。延迟读取或 FreeType 分配失败后需重建对应实例，避免再次使用未完整加载的表。
+
 ## 构建
 
 默认 CMake 目标 `xfont` 仅生成无堆 CX 读取器及其 [C 接口](c/xfont.h)。开发树使用同级 cxc 和 cxc0，独立使用时通过 `XFONT_CXC` 和 `XFONT_RUNTIME` 指定宿主编译器及包含 cx_runtime.h 的目录。
@@ -97,7 +106,8 @@ cmake -S . -B build/unicode -DXFONT_BROWSER=ON -DXFONT_TOOLS=ON
 cmake --build build/unicode
 python3 tests/make_fonts.py build/fixtures
 build/unicode/xfont-browser-check "$FONTS" build/fixtures
-build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf"
+build/unicode/xfont-face-check build/fixtures "$FONTS"
+build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf
 ```
 
 打包器输入为 UTF-8，每行一段，保留空格，忽略空行、合并重复段。最后两个参数为可选语言和独立字符。单包对应一个 face 的默认实例和一个整数像素字号。仅支持可栅格化的灰度轮廓字形，遇缺字或超限会拒绝打包。固定包保存 HarfBuzz 结果和去重后的遮罩，设备无需链接这两个宿主依赖。长文、大字集或许多字号需实测总资源成本。

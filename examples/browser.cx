@@ -4,7 +4,7 @@ import xfont.browser;
 extern "C" include "stdio.h";
 
 fn main(i32 argc, char** argv) -> i32 {
-    if argc != 3 { return 1; }
+    if argc != 3 && argc != 4 { return 1; }
     XFontSet fonts;
     if !fonts.open() { return 2; }
     defer fonts.close();
@@ -33,5 +33,15 @@ fn main(i32 argc, char** argv) -> i32 {
     if run.count != 6 || !run.position(0,glyph) || glyph.start != 1 { return 12; }
     if run.shape(fonts,"abc",direction: "foo") || run.count != 0 || run.caret(0,&coord) { return 13; }
     if !run.shape(fonts,"骨春",direction: "ttb",language: "ja") || run.advance_y >= 0 { return 14; }
+    if argc > 3 {
+        XFontFace source;
+        XFontSet variable;
+        if !source.open(argv[3],max_ft: 524288) { return 15; }
+        if !variable.open() || !variable.attach(source,40,axes: "wght=900") { return 16; }
+        if source.close() || !run.shape(variable,"e") || run.advance_x != 1792 { return 17; }
+        if source.peak() == 0 { return 18; }
+        variable.close();
+        if !source.close() { return 19; }
+    }
     return 0;
 }
