@@ -196,4 +196,10 @@ python3 integration/aster/release.py build/original/xf-drivers/xfont \
   build/product/xf-drivers/xfont build/release > build/product.csv
 ```
 
-当前原版和接入版的 XJS 都有五项 `aster_canvas_text*` 回归失败，涉及脚本求值和强制回收后的内存断言。QuickJS 精简配置通过了相同范围的全部 23 项。它们与独立的 DOM、Canvas 字形和宽度检查分别记录。
+### Canvas 回收
+
+[回收修订](patches/canvas-collect.patch) 让 XJS 在显式 GC 缩小空闲池时实际交还旧块。Aster 的普通 `aster_reallocate` 对缩小请求会保留原块。用 1,024 个色标的渐变复测，原路径把数组池从 16 KiB 扩为 64 KiB，回收后仍多占 48 KiB。适配层申请小块、复制有效部分、释放原块。两块共存时仍计入预算，申请失败保留原块并报告缩容失败。
+
+原测试每轮重新编译相同的源码，XJS 会把代码和属性缓存追加到脚本模块。测量、填充与描边的循环在 macOS arm64 上每次增加 384 B，活对象数和节点数不变。修订版为每个操作注册一次事件处理函数，逐轮派发，要求处理函数执行到最后，逐字节核对回收后的存活量和节点数。QuickJS 在第二次调用时安装属性缓存，因此注册期间空调用两次，第一次真正的 Canvas 操作仍计入检查。持续提交不同的源码仍会产生编译开销，应用应复用已有回调。
+
+用目录和 ASTP 运行生命周期测试，XJS 与 QuickJS 的文字、控件、两种挂载各 4 项均通过。原生的分配故障测试另行验证。
