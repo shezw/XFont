@@ -26,6 +26,24 @@
  AsterStatus aster_text_font_metrics(AsterText *text,uint32_t font_id,float size,AsterFontMetrics *out);
  AsterStatus aster_text_layout(AsterText *text, const char *utf8, size_t length,
                                const AsterTextStyle *style, AsterTextLayout **out);
+@@ -182,6 +187,17 @@
+  * bounds/invalid inputs return true, so callers retain the ordinary paint path. */
+ bool aster_text_span_may_intersect(const AsterTextLayout *,uint32_t span,AsterRect clip);
+ void aster_text_trim_cache(AsterText *text);
++/* Glyph and layout limits evict oldest entries immediately. Stream pages
++ * round down to whole page allocations. A failed resize leaves zero pages. */
++typedef enum {
++    ASTER_TEXT_CACHE_GLYPHS, ASTER_TEXT_CACHE_LAYOUT, ASTER_TEXT_CACHE_STREAM
++} AsterTextCacheKind;
++typedef struct {
++    size_t glyph_bytes,glyph_limit,layout_bytes,layout_limit,stream_bytes;
++    size_t shape_capacity_bytes,shape_entries;
++} AsterTextCacheUsage;
++AsterStatus aster_text_cache_limit(AsterText *,AsterTextCacheKind,size_t bytes);
++AsterTextCacheUsage aster_text_cache_usage(const AsterText *);
+ #ifdef __cplusplus
+ }
+ #endif
 --- a/src/css/block_serialize.c
 +++ b/src/css/block_serialize.c
 @@ -144,6 +144,16 @@
@@ -170,7 +188,36 @@
  #include <limits.h>
  #if MCU_OPTIMIZE
  #include FT_ADVANCES_H
-@@ -456,6 +459,34 @@
+@@ -80,12 +83,16 @@
+     if(!t)return;
+     if(tier<ASTER_FONT_CACHE_DEFAULT || tier>ASTER_FONT_CACHE_HIGH)tier=ASTER_FONT_CACHE_DEFAULT;
+     t->stream_tier=tier;
++    (void)text_stream_cache_limit(t,font_cache_budget(t->owner,tier));
++}
++AsterStatus text_stream_cache_limit(AsterText *t,size_t budget)
++{
++    size_t cap=budget/sizeof(FontStreamPage);
++    if(cap==t->stream_capacity)return ASTER_OK;
+     text_stream_cache_clear(t);
+-    size_t budget=font_cache_budget(t->owner,tier);
+-    size_t cap=budget/sizeof(FontStreamPage);
+-    if(!cap)return;
++    if(!cap)return ASTER_OK;
+     FontStreamPage *pool=aster_allocate(t->owner,cap*sizeof(*pool));
+-    if(!pool)return;
++    if(!pool)return ASTER_NOMEM;
+     memset(pool,0,cap*sizeof(*pool));
+     t->stream_pool=pool;
+     t->stream_capacity=cap;
+@@ -95,6 +102,7 @@
+     }
+     t->stream_first=&pool[0];
+     t->stream_last=&pool[cap-1];
++    return ASTER_OK;
+ }
+ AsterStatus aster_text_parse_font_cache_tier(const char *name,AsterFontCacheTier *out)
+ {
+@@ -456,6 +464,34 @@
      return hb_unicode_general_category(hb_unicode_funcs_get_default(),cp)==HB_UNICODE_GENERAL_CATEGORY_FORMAT;
  #endif
  }
@@ -217,7 +264,24 @@
  #include "visibility.h"
  #include "layout_cache.h"
  #include "edges.h"
-@@ -253,7 +256,7 @@
+@@ -16,6 +19,8 @@
+
+ enum { TEXT_WORK_INLINE = 64 };
+ typedef struct {
++    const uint8_t *source;
++    size_t source_len;
+     uint32_t *cp, *bytes, *font, *run, *span, *cell;
+ #if !MCU_OPTIMIZE
+     hb_script_t *script;
+@@ -70,6 +75,7 @@
+ }
+ static bool work_create(Aster *a, TextWork *w, const char *utf8, size_t length)
+ {
++    w->source=(const uint8_t*)utf8; w->source_len=length;
+     bool ascii_print=true;
+     if (length<=TEXT_WORK_INLINE) {
+         w->inline_buf=true;
+@@ -253,7 +259,7 @@
      }
      set_linebreaks_utf32(w->cp,w->count,language,w->line_break);
  }
@@ -226,7 +290,7 @@
  {
  #if !MCU_OPTIMIZE
      itemize_scripts(w,start,end);
-@@ -275,7 +278,7 @@
+@@ -275,7 +281,7 @@
                  if(f0 && !f0->range_count && ((f0->ascii_known[0]&m0)==m0) && ((f0->ascii_covered[0]&m0)==m0) &&
                     ((f0->ascii_known[1]&m1)==m1) && ((f0->ascii_covered[1]&m1)==m1)){
                      for(size_t i=start;i<end;++i)w->font[i]=f0_id;
@@ -235,7 +299,7 @@
                  }
              }
          }
-@@ -288,11 +291,26 @@
+@@ -288,11 +294,26 @@
          size_t best=font_order[0], score=0;
          for (size_t index=0;index<styles[w->span[i]].font_count;++index) {
              uint32_t font=font_order[index];
@@ -263,7 +327,7 @@
          }
          for (size_t j=i;j<stop;++j) {
              w->font[j]=(uint32_t)best;
-@@ -303,6 +321,7 @@
+@@ -303,6 +324,7 @@
          }
          i=stop;
      }
@@ -271,7 +335,7 @@
  }
  static AsterStatus append_glyph(AsterTextLayout *l, AsterGlyph glyph)
  {
-@@ -406,7 +425,7 @@
+@@ -406,13 +428,17 @@
      bool bold=emit && style->source->synthetic_bold && !(af->face->style_flags & FT_STYLE_FLAG_BOLD);
      float scale=style->size<64 ? style->size/64.0f : 1.0f;
      size_t run_len=run.end-run.start;
@@ -280,7 +344,71 @@
                     run.start==line_start && run.end==line_end &&
                     run_len>0 && run_len<=TEXT_SHAPE_CACHE_MAX_LEN;
      const char *lang_str=style->source->language ? style->source->language : "und";
-@@ -564,7 +583,7 @@
+     size_t lang_len=0;
+     uint64_t sc_hash=0;
+-    uint8_t sc_chars[TEXT_SHAPE_CACHE_MAX_LEN];
++    /* Key an entire shaped line by its exact source bytes. HarfBuzz
++     * clusters and advances still use indices in the decoded array. */
++    const uint8_t *sc_chars=w->source+w->bytes[run.start];
++    size_t nbytes=(run.end==w->count ? w->source_len : w->bytes[run.end])-w->bytes[run.start];
++    if (nbytes>TEXT_SHAPE_CACHE_MAX_LEN) cacheable=false;
+     if (cacheable) {
+         lang_len=strlen(lang_str);
+         if (lang_len>sizeof(t->shape_cache[0].lang)) cacheable=false;
+@@ -423,21 +449,21 @@
+         h^=(uint64_t)(uint32_t)style->size; h*=UINT64_C(1099511628211);
+         h^=(uint64_t)(uint32_t)w->script[run.start]; h*=UINT64_C(1099511628211);
+         for (size_t i=0;i<lang_len;++i){h^=(unsigned char)lang_str[i];h*=UINT64_C(1099511628211);}
+-        for (size_t i=0;i<run_len;++i){
+-            uint32_t cp=w->cp[run.start+i];
+-            if (cp>=0x100u){cacheable=false;break;}
+-            sc_chars[i]=(uint8_t)cp;
+-            h^=sc_chars[i]; h*=UINT64_C(1099511628211);
+-        }
++        for (size_t i=0;i<nbytes;++i) {h^=sc_chars[i]; h*=UINT64_C(1099511628211);}
+         sc_hash=h;
+     }
+-    if (cacheable && !af->shaping_invalid) {
+-        const TextShapeEntry *ce=&t->shape_cache[sc_hash & (TEXT_SHAPE_CACHE_SLOTS-1)];
+-        if (ce->valid && ce->hash==sc_hash && ce->font_id==font && ce->size==style->size &&
+-            ce->script==w->script[run.start] && ce->len==(uint8_t)run_len &&
++    /* Stop at an empty slot. On a full neighbourhood replace the home
++     * entry. The table is only invalidated as a whole. No LRU metadata. */
++    size_t slot=sc_hash & (TEXT_SHAPE_CACHE_SLOTS-1);
++    if (cacheable && !af->shaping_invalid) for (unsigned probe=0;probe<4;++probe) {
++        size_t index=(slot+probe)&(TEXT_SHAPE_CACHE_SLOTS-1);
++        const TextShapeEntry *ce=&t->shape_cache[index];
++        if (!ce->valid) { slot=index;break; }
++        if (ce->hash==sc_hash && ce->font_id==font && ce->size==style->size &&
++            ce->script==w->script[run.start] && ce->len==(uint8_t)nbytes &&
+             ce->lang_len==(uint8_t)lang_len &&
+             (!lang_len || !memcmp(ce->lang,lang_str,lang_len)) &&
+-            !memcmp(ce->chars,sc_chars,run_len)) {
++            !memcmp(ce->chars,sc_chars,nbytes)) {
+             s=aster_font_size(t,font,style->size);
+             if (s!=ASTER_OK) return s;
+             for (unsigned i=0;s==ASTER_OK && i<ce->glyph_count;++i) {
+@@ -514,16 +540,16 @@
+         }
+     }
+     if (s==ASTER_OK && can_store && !af->shaping_invalid && !t->scope.failed && af->io_status==ASTER_OK) {
+-        TextShapeEntry *ce=&t->shape_cache[sc_hash & (TEXT_SHAPE_CACHE_SLOTS-1)];
++        TextShapeEntry *ce=&t->shape_cache[slot];
+         ce->hash=sc_hash;
+         ce->font_id=font;
+         ce->size=style->size;
+         ce->script=w->script[run.start];
+-        ce->len=(uint8_t)run_len;
++        ce->len=(uint8_t)nbytes;
+         ce->glyph_count=(uint8_t)count;
+         ce->lang_len=(uint8_t)lang_len;
+         if (lang_len) memcpy(ce->lang,lang_str,lang_len);
+-        memcpy(ce->chars,sc_chars,run_len);
++        memcpy(ce->chars,sc_chars,nbytes);
+         for (unsigned i=0;i<count;++i) {
+             ce->clusters[i]=(uint8_t)info[i].cluster;
+             ce->glyphs[i]=(TextShapedGlyph){info[i].codepoint,pos[i].x_advance,(int16_t)pos[i].x_offset,(int16_t)pos[i].y_offset};
+@@ -564,7 +590,7 @@
      if (a->source->object || b->source->object) return false;
      if (a==b) return true;
      const char *al=a->source->language ? a->source->language : "und",*bl=b->source->language ? b->source->language : "und";
@@ -289,7 +417,7 @@
  }
  static AsterStatus shape_line(AsterTextLayout *l, TextWork *w, const TextStyle *styles,
                               size_t start, size_t end, TextBidiBase base,
-@@ -610,7 +629,7 @@
+@@ -610,7 +636,7 @@
  static bool prepare_style(AsterText *t,const AsterTextStyle *source,TextStyle *out)
  {
      if (!source || !isfinite(source->size) || source->size<0 || source->size>4096 ||
@@ -298,7 +426,7 @@
          (source->font_count && !source->fonts)) return false;
      if (source->object && (!isfinite(source->object->advance) || !isfinite(source->object->ascent) || !isfinite(source->object->descent))) return false;
      *out=(TextStyle){.source=source,.size=(int)lroundf(source->size*64)};
-@@ -989,7 +1008,7 @@
+@@ -989,7 +1015,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -307,7 +435,7 @@
          /* Mandatory line separators end shaping context, but keep the same
           * paragraph embedding levels and base direction (notably U+2028). */
          for (size_t hard_start=start;hard_start<=end;) {
-@@ -1273,7 +1292,7 @@
+@@ -1273,7 +1299,7 @@
      uint64_t ic_hash=0;
      uint8_t ic_flags=0,ic_lang_len=0;
      const char *ic_lang="und";
@@ -316,7 +444,7 @@
          (span_count==0 || (span_count==1 && spans[0].kind==ASTER_TEXT_SPAN && !spans[0].style.object)) &&
          styles[0].font_count<=4) {
          const AsterTextStyle *ts=styles[0].source;
-@@ -1360,7 +1379,7 @@
+@@ -1360,7 +1386,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -327,18 +455,100 @@
              if (!w.ascii_ltr) while (hard_end<end && (paragraph->single_line || (w.cp[hard_end]!=0x2028 && w.cp[hard_end]!='\v' && w.cp[hard_end]!='\f'))) ++hard_end;
 --- a/src/text/layout_cache.c
 +++ b/src/text/layout_cache.c
-@@ -29,6 +29,11 @@
+@@ -29,10 +29,18 @@
  #define FIELD(k,v) bytes(k,&(v),sizeof(v))
  static void style(Key *k,const AsterTextStyle *s)
  {
 +    if(!aster_ot_valid(&s->ot)){k->valid=false;return;}
-+    FIELD(k,s->ot.variants);FIELD(k,s->ot.kerning);FIELD(k,s->ot.optical);
-+    FIELD(k,s->ot.count);FIELD(k,s->ot.axis_count);
-+    bytes(k,s->ot.features,s->ot.count*sizeof(*s->ot.features));
-+    bytes(k,s->ot.axes,s->ot.axis_count*sizeof(*s->ot.axes));
      FIELD(k,s->size);FIELD(k,s->max_width);FIELD(k,s->line_height);FIELD(k,s->direction);FIELD(k,s->align);FIELD(k,s->first_line_indent);
      unsigned flags=s->line_height_set | (s->trim_spaces<<1) | (s->nowrap<<2) |
-         (s->caret_mapping<<3) | (s->pixel_metrics<<4) | ((s->object!=NULL)<<5) | (s->single_line<<6) | (s->synthetic_bold<<7);
+-        (s->caret_mapping<<3) | (s->pixel_metrics<<4) | ((s->object!=NULL)<<5) | (s->single_line<<6) | (s->synthetic_bold<<7);
++        (s->caret_mapping<<3) | (s->pixel_metrics<<4) | ((s->object!=NULL)<<5) | (s->single_line<<6) |
++        (s->synthetic_bold<<7) | (aster_ot_active(&s->ot)<<8);
+     FIELD(k,flags);
++    if(aster_ot_active(&s->ot)){
++        FIELD(k,s->ot.variants);FIELD(k,s->ot.kerning);FIELD(k,s->ot.optical);
++        FIELD(k,s->ot.count);FIELD(k,s->ot.axis_count);
++        bytes(k,s->ot.features,s->ot.count*sizeof(*s->ot.features));
++        bytes(k,s->ot.axes,s->ot.axis_count*sizeof(*s->ot.axes));
++    }
+     if(s->object){FIELD(k,s->object->advance);FIELD(k,s->object->ascent);FIELD(k,s->object->descent);}
+     FIELD(k,s->font_count);
+     if(s->font_count>32 || (s->font_count && !s->fonts)){k->valid=false;return;}
+--- a/src/text/raster.c
++++ b/src/text/raster.c
+@@ -92,6 +92,11 @@
+     t->cache_bytes -= c->bytes;
+     aster_free(t->owner, c);
+ }
++void text_glyph_cache_limit(AsterText *t,size_t limit)
++{
++    t->cache_limit=limit;
++    while(t->cache_last && t->cache_bytes>limit)evict(t);
++}
+ void text_glyph_cache_remove_font(AsterText *t, uint32_t font)
+ {
+     for (size_t i = 0; i < ASTER_GLYPH_BUCKETS; ++i)
+--- a/src/text/text.c
++++ b/src/text/text.c
+@@ -127,6 +127,30 @@
+     return ASTER_OK;
+ }
+ size_t aster_text_font_count(const AsterText *t) { return t ? t->font_count : 0; }
++AsterStatus aster_text_cache_limit(AsterText *t,AsterTextCacheKind kind,size_t bytes)
++{
++    if(!t)return ASTER_INVALID;
++    if(t->owner->closed)return ASTER_CLOSED;
++    switch(kind){
++        case ASTER_TEXT_CACHE_GLYPHS:text_glyph_cache_limit(t,bytes);return ASTER_OK;
++        case ASTER_TEXT_CACHE_LAYOUT:text_layout_cache_limit(t,bytes);return ASTER_OK;
++        case ASTER_TEXT_CACHE_STREAM:return text_stream_cache_limit(t,bytes);
++    }
++    return ASTER_INVALID;
++}
++AsterTextCacheUsage aster_text_cache_usage(const AsterText *t)
++{
++    AsterTextCacheUsage u={0};
++    if(!t)return u;
++    u.glyph_bytes=t->cache_bytes;u.glyph_limit=t->cache_limit;
++    u.layout_bytes=t->layout_bytes;u.layout_limit=t->layout_limit;
++    u.stream_bytes=t->stream_capacity*sizeof(FontStreamPage);
++#if !MCU_OPTIMIZE
++    u.shape_capacity_bytes=sizeof t->shape_cache;
++    for(size_t i=0;i<TEXT_SHAPE_CACHE_SLOTS;++i)u.shape_entries+=t->shape_cache[i].valid!=0;
++#endif
++    return u;
++}
+ void aster_text_trim_cache(AsterText *t)
+ {
+     if (!t) return;
+--- a/src/text/text_internal.h
++++ b/src/text/text_internal.h
+@@ -81,7 +81,14 @@
+ } TextNominalGlyph;
+ #endif
+ #if !MCU_OPTIMIZE
+-enum { TEXT_SHAPE_CACHE_SLOTS = 64, TEXT_SHAPE_CACHE_MAX_LEN = 32 };
++#ifndef XFONT_SHAPE_CACHE_SLOTS
++#define XFONT_SHAPE_CACHE_SLOTS 64
++#endif
++#if XFONT_SHAPE_CACHE_SLOTS < 4 || (XFONT_SHAPE_CACHE_SLOTS & (XFONT_SHAPE_CACHE_SLOTS-1))
++#error XFONT_SHAPE_CACHE_SLOTS must be a power of two of at least four
++#endif
++/* The input key is measured in UTF-8 bytes. Output clusters index UTF-32. */
++enum { TEXT_SHAPE_CACHE_SLOTS = XFONT_SHAPE_CACHE_SLOTS, TEXT_SHAPE_CACHE_MAX_LEN = 32 };
+ typedef struct {
+     uint32_t codepoint;
+     int32_t x_advance;
+@@ -165,6 +172,8 @@
+ AsterStatus aster_font_size(AsterText *text, uint32_t font, int size);
+ AsterStatus aster_text_error(AsterText *text, AsterStatus fallback);
+ void text_glyph_cache_remove_font(AsterText *text, uint32_t font);
++void text_glyph_cache_limit(AsterText *,size_t bytes);
++AsterStatus text_stream_cache_limit(AsterText *,size_t bytes);
+ void text_stream_cache_remove_font(AsterText *text, uint32_t font);
+ void text_stream_cache_clear(AsterText *text);
+ #endif
 --- a/src/view/control.c
 +++ b/src/view/control.c
 @@ -52,7 +52,7 @@

@@ -21,6 +21,21 @@ export ASTER="$PWD/build/aster-browser"
 
 单码点沿用原有 cmap 缓存。对多码点字素，网页的字体请求和最终排版都用 HarfBuzz 检查能否组合。命中顺序为完整字形、保留基字的呈现、覆盖最多的候选。支持组合重音、UVS、区域旗帜和常用 emoji ZWJ 序列。无可用字体时保留缺字结果供上层诊断。探测使用簇本身，最终塑形仍将连续同字体文本合并，带上整行上下文。合成单字形用作 emoji 序列的优先条件，多字形呈现可能降到次选。
 
+### 缓存预算
+
+短文本缓存最多保留 32 字节 UTF-8 输入和 32 个字形，完整比较原文、字体身份、字号、文字系统和语言。只复用独立的整行 LTR 文本，跳过光标、边界和显式 OpenType 设置。最多检查 4 个相邻槽。默认 64 槽在 arm64 占 31,232 字节固定空间。构建时可用 `-DXFONT_SHAPE_CACHE_SLOTS=8` 收到 3,904 字节，槽数需为至少 4 的二次幂。
+
+`aster_text_cache_limit` 可以独立设置位图、布局、字体流预算。前两者收紧时按最近使用顺序淘汰，调用方仍持有的布局继续有效。字体流按整页分配，调整时先释放旧页，分配失败返回 `ASTER_NOMEM` 并退回直接读取。`aster_text_cache_usage` 可读取占用。短文本槽属于固定内存，清空时只丢弃内容。
+
+在同版本 XJS、Roman 和相同裁剪字库上对照启用前的 28 个场景，[逐场数据](cache.csv) 显示主排版调用从 2,706 次降到 1,994 次，减少 26.3%。位图加载均为 6,689 次，像素完全相同，单场堆峰值少 177 到 2,193 字节。计数只包含 `xf-run`，不含按簇选字库的探测。该对照衡量调用量，无法推算帧率。
+
+```sh
+cmake --build build/web --target xfont-cache-check
+build/web/xfont-cache-check build/web/runtime/text-fixtures/app
+# 两个目录分别来自变更前后相同运行参数的 samples.py --compact。
+python3 integration/aster/cache_compare.py build/before build/after
+```
+
 ## 构建
 
 在 XFont 目录执行。提前准备好 Aster 依赖、XJS 的同版本 libxjs.a、Python 3、`hb-subset` 和 `hb-shape`。安装 FFmpeg 后还会导出 PNG。变量 `ASTER`、`XJS`、`ROMAN`、`SAMPLES` 分别指向四个项目的根目录，使用绝对路径。宿主对照使用 Unix Makefiles、macOS arm64、Release，图形后端选 Roman。
