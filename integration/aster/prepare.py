@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 
-def prepare(src, dest):
+def prepare(src, dest, *, keep_canvas_tests=False):
     src, dest = src.resolve(), dest.resolve()
     if not (src / "src/text/layout.c").is_file():
         raise ValueError("Pass the Aster checkout as the first argument")
@@ -32,6 +32,8 @@ def prepare(src, dest):
                     raise ValueError(f"Upstream already provides {target.name}")
                 shutil.copyfile(h, target)
         for patch in sorted(Path(__file__).resolve().with_name("patches").glob("*.patch")):
+            if keep_canvas_tests and patch.name == "canvas-events.patch":
+                continue
             subprocess.run(["patch", "-p1", "-F0", "-i", str(patch)], cwd=out, check=True,
                            stdin=subprocess.DEVNULL)
         out.rename(dest)
@@ -41,5 +43,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("aster", type=Path)
     parser.add_argument("dest", type=Path)
+    parser.add_argument("--keep-canvas-tests", action="store_true",
+                        help="keep Aster's original repeated-eval Canvas loops for testing the script engine")
     args = parser.parse_args()
-    prepare(args.aster, args.dest)
+    prepare(args.aster, args.dest, keep_canvas_tests=args.keep_canvas_tests)

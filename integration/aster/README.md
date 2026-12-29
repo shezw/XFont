@@ -213,9 +213,23 @@ python3 integration/aster/release.py build/original/xf-drivers/xfont \
 
 [回收修订](patches/canvas-collect.patch) 让 XJS 在显式 GC 缩小空闲池时实际交还旧块。Aster 的普通 `aster_reallocate` 对缩小请求会保留原块。用 1,024 个色标的渐变复测，原路径把数组池从 16 KiB 扩为 64 KiB，回收后仍多占 48 KiB。适配层申请小块、复制有效部分、释放原块。两块共存时仍计入预算，申请失败保留原块并报告缩容失败。
 
-原测试每轮重新编译相同的源码，XJS 会把代码和属性缓存追加到脚本模块。测量、填充与描边的循环在 macOS arm64 上每次增加 384 B，活对象数和节点数不变。修订版为每个操作注册一次事件处理函数，逐轮派发，要求处理函数执行到最后，逐字节核对回收后的存活量和节点数。QuickJS 在第二次调用时安装属性缓存，因此注册期间空调用两次，第一次真正的 Canvas 操作仍计入检查。持续提交不同的源码仍会产生编译开销，应用应复用已有回调。
+默认使用[事件循环测试](patches/canvas-events.patch)区分 Canvas 资源和脚本编译开销。每个操作注册一次事件处理函数，逐轮派发，要求处理函数执行到最后，逐字节核对回收后的存活量和节点数。QuickJS 在第二次调用时安装属性缓存，因此注册期间空调用两次，第一次真正的 Canvas 操作仍计入检查。
 
 用目录和 ASTP 运行生命周期测试，XJS 与 QuickJS 的文字、控件、两种挂载各 4 项均通过。故意让指标对象跨轮次存活时，节点检查失败。取消处理函数时，派发完成检查失败。
+
+### 复测脚本引擎
+
+若要同时验证重复编译的成本，在准备独立源码树时加 `--keep-canvas-tests`。这个选项只跳过事件循环测试补丁，保留原始 `canvas_web_test.c` 和 `canvas_text_lifecycle_test.c`。仍然应用运行时的内存回收修订。请将 `ASTER_ORIGINAL` 指向 Aster 原始工作树。
+
+```sh
+python3 integration/aster/prepare.py "$ASTER_ORIGINAL" build/aster-eval --keep-canvas-tests
+export ASTER="$PWD/build/aster-eval"
+# 按上文配置独立的 build/eval 构建目录，开启 Cairo 并指定待测脚本引擎。
+cmake --build build/eval --target aster_text_fixtures aster_canvas_web_test aster_canvas_text_lifecycle_test
+ctest --test-dir build/eval -R '^aster_canvas_(web|text_lifecycle(_package)?)_cairo$' --output-on-failure
+```
+
+原始测试每轮都编译同一段源码。在未回收临时脚本的 XJS 开发版上，文字循环每次增加 16 个属性缓存项，macOS arm64 合计 384 B，存活对象数和节点数不变。加入独立的 XJS 临时脚本回收修订后，目录和 ASTP 下的文字与 Canvas 循环各通过 100 轮。该修订属于 XJS，`prepare.py` 不修改脚本引擎。
 
 ### 分配失败与恢复
 
