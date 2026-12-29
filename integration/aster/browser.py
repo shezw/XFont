@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
+from struct import iter_unpack
 from pathlib import Path
 
 WIDTH = 560
@@ -20,7 +22,7 @@ def check(test, message):
         raise RuntimeError(message)
 
 
-def run(driver, fonts, work, fixtures=None, variable_cjk=None):
+def run(driver, fonts, work, fixtures=None, variable_cjk=None, color=True):
     app = work / "app"
     app.mkdir()
     for name in (LATIN, CJK):
@@ -185,6 +187,35 @@ input,textarea{{width:420px;height:82px}}
                 expected=reference[row:row+4*(stop-start)]
                 check(run[row+4*start:row+4*stop]==expected, f"variable span {start} row {y}")
         print("Variable weight, width, optical sizing, retained blocks and inline alternation passed")
+    if fixtures and color:
+        def pixels(data):
+            return Counter(v for (v,) in iter_unpack("<I", data))
+
+        for name in ("layers", "bitmap"):
+            shutil.copyfile(fixtures/(name+".ttf"),app/(name+".ttf"))
+        for px in (40,20,60):
+            results=[]
+            for name in ("layers", "bitmap"):
+                css=("@font-face{font-family:Color;src:url('"+name+".ttf')}"
+                     "body{font-family:Color;color:#00af10;font-size:"+str(px)+"px}")
+                frame, ids=render(f"{name}-{px}", "❤❤", extra=css)
+                counts=pixels(frame)
+                area=(px*3//5)**2
+                check(ids==[3] and counts[0xffff0000]==counts[0xff7f7fff]==area,
+                      f"{name}-{px} unexpected BGRA blend {counts.most_common(5)}, glyphs {ids}")
+                results.append(frame)
+            check(results[0]==results[1],f"COLR/CBDT metrics or bitmap mismatch at {px}px")
+        layered="@font-face{font-family:Color;src:url('layers.ttf')}body{font-family:Color;font-size:40px}"
+        frame,_=render("palette-foreground",
+                       "<span style='color:#112233'>e</span><span style='color:#cc8800'>e</span>"
+                       "<span style='color:#112233'>e</span>",extra=layered)
+        counts=pixels(frame)
+        check(counts[0xff112233]==576 and counts[0xffcc8800]==288, "foreground layer cached across colors")
+        frame,_=render("palette-opacity","❤",extra=layered+"body{color:rgba(0,0,0,0.5)}")
+        counts=pixels(frame)
+        check(counts[0xffff7f7f]==288 and counts[0xffbfbfff]==288,
+              f"opacity applied incorrectly {counts.most_common(4)}")
+        print("COLR, CBDT, strike scaling, foreground colors and alpha passed")
     if variable_cjk:
         shutil.copyfile(variable_cjk, app/"real.ttf")
         family=("@font-face{font-family:Real;src:url('real.ttf');font-weight:100 900}"
@@ -206,10 +237,11 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     parser.add_argument("--fixtures", type=Path, help="directory created by tests/make_fonts.py")
     parser.add_argument("--variable-cjk", type=Path, help="optional NotoSansCJKsc-VF.ttf")
+    parser.add_argument("--no-color", action="store_true", help="XFONT_COLOR=OFF build")
     args = parser.parse_args()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk)
+        run(args.driver.resolve(), args.fonts.resolve(), args.out.resolve(), args.fixtures, args.variable_cjk, not args.no_color)
     else:
         with tempfile.TemporaryDirectory() as root:
-            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk)
+            run(args.driver.resolve(), args.fonts.resolve(), Path(root), args.fixtures, args.variable_cjk, not args.no_color)

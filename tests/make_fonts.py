@@ -11,6 +11,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, TTCollection
 from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.varLib import build as build_variable
+from color_fonts import make_color
 
 
 def box(x, y, width, height):
@@ -100,6 +101,7 @@ if __name__ == "__main__":
     make(directory/"base.ttf", False)
     make(directory/"full.ttf", True)
     make_variable(directory)
+    make_color(directory, box)
     collection=TTCollection()
     collection.fonts=[TTFont(directory/name, recalcTimestamp=False) for name in ("base.ttf","full.ttf")]
     collection.save(directory/"pair.ttc")

@@ -297,10 +297,13 @@
  #endif
 --- a/src/text/font.c
 +++ b/src/text/font.c
-@@ -2,6 +2,10 @@
+@@ -2,6 +2,13 @@
   * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
  #include "text_internal.h"
  #include "layout_cache.h"
++#ifdef ASTER_XFONT_COLOR
++#include <hb-ot.h>
++#endif
 +#ifdef ASTER_XFONT_RUNTIME
 +#include "xfont_match.h"
 +#include "xfont_source.h"
@@ -308,7 +311,7 @@
  #include <limits.h>
  #if MCU_OPTIMIZE
  #include FT_ADVANCES_H
-@@ -80,12 +84,16 @@
+@@ -80,12 +87,16 @@
      if(!t)return;
      if(tier<ASTER_FONT_CACHE_DEFAULT || tier>ASTER_FONT_CACHE_HIGH)tier=ASTER_FONT_CACHE_DEFAULT;
      t->stream_tier=tier;
@@ -329,7 +332,7 @@
      memset(pool,0,cap*sizeof(*pool));
      t->stream_pool=pool;
      t->stream_capacity=cap;
-@@ -95,6 +103,7 @@
+@@ -95,6 +106,7 @@
      }
      t->stream_first=&pool[0];
      t->stream_last=&pool[cap-1];
@@ -337,7 +340,7 @@
  }
  AsterStatus aster_text_parse_font_cache_tier(const char *name,AsterFontCacheTier *out)
  {
-@@ -206,6 +215,7 @@
+@@ -206,6 +218,7 @@
      memset(t->shape_cache,0,sizeof(t->shape_cache));
  #endif
      if(f->face)FT_Done_Face(f->face);
@@ -345,7 +348,21 @@
      astf_unload(t->owner,&f->astf);
      text_stream_cache_remove_font(t,id);
      aster_resource_close(f->resource);
-@@ -326,7 +336,32 @@
+@@ -293,7 +306,12 @@
+     if(f->hb)hb_font_destroy(f->hb);if(f->hb_base)hb_font_destroy(f->hb_base);
+     f->hb_base=NULL;f->hb=hb_ft_font_create_referenced(f->face);f->shaping_invalid=true;f->size=-1;
+     if(f->hb && f->hb!=hb_font_get_empty()){
+-        hb_ft_font_set_load_flags(f->hb,FT_LOAD_NO_HINTING|FT_LOAD_NO_BITMAP);restrict_shaping(f);}
++#ifdef ASTER_XFONT_COLOR
++        if(xf_fixed_color(f->face))hb_ot_font_set_funcs(f->hb);
++        else
++#endif
++        hb_ft_font_set_load_flags(f->hb,FT_LOAD_NO_HINTING|FT_LOAD_NO_BITMAP);
++        restrict_shaping(f);}
+     if(!f->hb || f->hb==hb_font_get_empty() || t->scope.failed)return ASTER_NOMEM;
+     f->shaping_invalid=false;return ASTER_OK;
+ }
+@@ -326,7 +344,32 @@
          if(status==ASTER_OK){size=aster_resource_size(f->resource);
              if(size>ULONG_MAX || !size)status=ASTER_CORRUPT;
              else {f->file_size=size;status=aster_resource_seek(f->resource,size-1);}}
@@ -379,7 +396,7 @@
          f->memory=aster_allocate(t->owner,length);
          if(!f->memory)status=ASTER_NOMEM;
          else {memcpy(f->memory,bytes,length);f->memory_size=length;}
-@@ -335,14 +370,35 @@
+@@ -335,14 +378,35 @@
      if(status==ASTER_OK){
          f->stream=(FT_StreamRec){.size=(unsigned long)size,.descriptor={.pointer=f},.read=font_read};
          FT_Open_Args args={.flags=FT_OPEN_STREAM,.stream=&f->stream};
@@ -420,7 +437,7 @@
              if(host_stream)f->host_stream.close=host_stream->close;
              text_layout_cache_clear(t);++t->font_count;if(id)*id=f->id;
          }
-@@ -372,6 +428,8 @@
+@@ -372,6 +436,8 @@
  {return add(t,NULL,NULL,0,stream,config,id);}
  bool aster_text_font_present(const AsterText *t,uint32_t id)
  {return t && t->fonts[id&31u].face && t->fonts[id&31u].id==id;}
@@ -429,7 +446,7 @@
  AsterStatus aster_text_font_at(const AsterText *t,size_t index,uint32_t *id)
  {
      if(!t || !id)return ASTER_INVALID;
-@@ -456,6 +514,34 @@
+@@ -456,6 +522,34 @@
      return hb_unicode_general_category(hb_unicode_funcs_get_default(),cp)==HB_UNICODE_GENERAL_CATEGORY_FORMAT;
  #endif
  }
@@ -493,6 +510,20 @@
      bool ascii_print=true;
      if (length<=TEXT_WORK_INLINE) {
          w->inline_buf=true;
+@@ -168,11 +174,11 @@
+ static AsterStatus caret_separator(AsterTextLayout *l,TextWork *w,size_t at,const TextStyle *style,bool rtl)
+ {
+     AsterFont *font=aster_font(l->text,style->fonts[0]);
+-    if(!font || !font->face->units_per_EM || !l->metrics.lines)return ASTER_INVALID;
++    if(!font || !l->metrics.lines)return ASTER_INVALID;
+     FT_Face face=font->face;
+     FT_UInt space=FT_Get_Char_Index(face,' ');
+     float width=style->source->size*.25f;
+-    if(space){
++    if(space && face->units_per_EM && FT_IS_SCALABLE(face)){
+         if(FT_Load_Glyph(face,space,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP))return aster_text_error(l->text,ASTER_CORRUPT);
+         width=face->glyph->metrics.horiAdvance*style->source->size/face->units_per_EM;
+     }
 @@ -253,7 +259,7 @@
      }
      set_linebreaks_utf32(w->cp,w->count,language,w->line_break);
@@ -675,7 +706,23 @@
      float upem,f_asc,f_desc,f_ht;
      if (af->astf.header) {
          const AstfHeader *h=af->astf.header;
-@@ -989,7 +1038,7 @@
+@@ -635,7 +684,14 @@
+     } else {
+         FT_Face face=af->face;
+         upem=(float)face->units_per_EM; f_asc=(float)face->ascender; f_desc=(float)face->descender; f_ht=(float)face->height;
+-    }
++#ifdef ASTER_XFONT_COLOR
++        if(xf_fixed_color(face)){
++            XF_DesignMetrics d=xf_ft_line_units(face);
++            upem=d.em;f_asc=d.ascent;f_desc=d.descent;f_ht=d.height;
++        }
++#endif
++    }
++    if(!upem){*above=*below=0;return;}
+     float scale=style->size/upem;
+     float ascent=f_asc*scale,descent=-f_desc*scale;
+     float height=style->line_height_set || style->line_height>0 ? style->line_height : f_ht*scale;
+@@ -989,7 +1045,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -684,7 +731,7 @@
          /* Mandatory line separators end shaping context, but keep the same
           * paragraph embedding levels and base direction (notably U+2028). */
          for (size_t hard_start=start;hard_start<=end;) {
-@@ -1273,7 +1322,7 @@
+@@ -1273,7 +1329,7 @@
      uint64_t ic_hash=0;
      uint8_t ic_flags=0,ic_lang_len=0;
      const char *ic_lang="und";
@@ -693,7 +740,7 @@
          (span_count==0 || (span_count==1 && spans[0].kind==ASTER_TEXT_SPAN && !spans[0].style.object)) &&
          styles[0].font_count<=4) {
          const AsterTextStyle *ts=styles[0].source;
-@@ -1360,7 +1409,7 @@
+@@ -1360,7 +1416,7 @@
          TextBidiBase base=paragraph->direction==ASTER_DIRECTION_LTR ? TEXT_BIDI_LTR :
              paragraph->direction==ASTER_DIRECTION_RTL ? TEXT_BIDI_RTL : TEXT_BIDI_AUTO;
          if (!w.ascii_ltr && start<end && !text_bidi_resolve(&w.bidi,w.cp,w.types,start,end-start,&base,w.levels)) { s=ASTER_NOMEM; goto done; }
@@ -750,7 +797,7 @@
      if (!t || !out || !aster_text_font_present(t,id) || !isfinite(size) || size<0 || size>4096) return ASTER_INVALID;
      *out=(AsterFontMetrics){0}; if (t->owner->closed) return ASTER_CLOSED;
      if (!size) return ASTER_OK;
-@@ -27,14 +30,21 @@
+@@ -27,16 +30,33 @@
              }
          }
      }
@@ -772,8 +819,20 @@
 +#endif
      AsterStatus status=face->units_per_EM ? ASTER_OK : ASTER_CORRUPT;
      AsterFontMetrics result={.ex=size*.5f,.ch=size*.5f,.cap=size*.7f,.ic=size};
++#ifdef ASTER_XFONT_COLOR
++    if(xf_fixed_color(face)){
++        XF_DesignMetrics d=xf_ft_line_units(face);
++        float scale=size/d.em;
++        result.ascent=d.ascent*scale;result.descent=-d.descent*scale;
++        result.line_height=d.height*scale;
++        result.average=result.max_advance=size;
++        status=ASTER_OK;
++    }else
++#endif
      if (status==ASTER_OK) {
-@@ -55,6 +65,6 @@
+         float scale=size/face->units_per_EM;
+         result.ascent=face->ascender*scale;
+@@ -55,6 +75,6 @@
          result.average=os2&&os2->version!=0xffff&&os2->xAvgCharWidth>0?os2->xAvgCharWidth*scale:result.ch;
          result.max_advance=fmaxf(result.average,face->max_advance_width*scale);
      }
@@ -812,6 +871,15 @@
           * the alphabetic position when the font's ascent+descent exceed an em.
 --- a/src/text/raster.c
 +++ b/src/text/raster.c
+@@ -9,7 +9,7 @@
+ #include <limits.h>
+ #include FT_OUTLINE_H
+
+-typedef struct { const uint8_t *pixels; unsigned width,height; int left,top,stride; bool immutable; } GlyphBitmap;
++typedef struct { const uint8_t *pixels; unsigned width,height; int left,top,stride; bool immutable,color; } GlyphBitmap;
+ typedef struct {uint32_t width,height;uint32_t *pixels;uint8_t *coverage;const TextHighlight *highlight;} RasterTarget;
+
+ static inline uint32_t fast_div255(uint32_t v)
 @@ -92,6 +92,11 @@
      t->cache_bytes -= c->bytes;
      aster_free(t->owner, c);
@@ -824,11 +892,35 @@
  void text_glyph_cache_remove_font(AsterText *t, uint32_t font)
  {
      for (size_t i = 0; i < ASTER_GLYPH_BUCKETS; ++i)
-@@ -122,12 +127,27 @@
+@@ -107,7 +112,11 @@
+             }
+         }
+ }
+-static AsterStatus bitmap(AsterTextLayout *l, const AsterGlyph *glyph, GlyphBitmap *out)
++static size_t cached_stride(const AsterGlyphCache *c)
++{
++    return c->color?(size_t)c->width*4:((size_t)c->width+3)&~(size_t)3;
++}
++static AsterStatus bitmap(AsterTextLayout *l,const AsterGlyph *glyph,AsterColor ink,GlyphBitmap *out)
+ {
+     AsterText *t=l->text;
+     int raster_size=(int)glyph->size_26_6;
+@@ -117,17 +126,38 @@
+         const uint8_t *px=NULL;
+         const AstfGlyph *ag=astf_glyph_for_id(&af->astf,glyph->glyph,raster_size,glyph->bold,&px);
+         if (ag) {
+-            *out=(GlyphBitmap){px,ag->width,ag->height,ag->left,ag->top,(int)((ag->width+3u)&~3u),true};
++            *out=(GlyphBitmap){px,ag->width,ag->height,ag->left,ag->top,(int)((ag->width+3u)&~3u),true,false};
+             return ASTER_OK;
          }
      }
      size_t bucket=glyph_bucket(glyph->font,glyph->glyph,raster_size,glyph->bold);
 +    size_t axis_bytes=0;
++    uint32_t foreground=((uint32_t)ink.r<<16)|((uint32_t)ink.g<<8)|ink.b;
++    size_t paint_bytes=0;
++#ifdef ASTER_XFONT_COLOR
++    if(af && af->face && FT_HAS_COLOR(af->face) && !xf_fixed_color(af->face))paint_bytes=sizeof foreground;
++#endif
 +    const FT_Fixed *design=NULL;
 +#ifdef ASTER_XFONT_RUNTIME
 +    if(af && af->design){
@@ -839,9 +931,11 @@
      for (AsterGlyphCache *c=t->cache_buckets[bucket];c;c=c->bucket_next)
 -        if (c->font==glyph->font && c->glyph==glyph->glyph && c->size==raster_size && c->bold==glyph->bold) {
 +        if (c->font==glyph->font && c->glyph==glyph->glyph && c->size==raster_size && c->bold==glyph->bold &&
-+            (!axis_bytes || !memcmp(c->pixels+(size_t)((c->width+3u)&~3u)*c->height,design,axis_bytes))) {
++            (!axis_bytes || !memcmp(c->pixels+cached_stride(c)*c->height,design,axis_bytes)) &&
++            (!paint_bytes || !memcmp(c->pixels+cached_stride(c)*c->height+axis_bytes,&foreground,paint_bytes))) {
              if (c!=t->cache_first) { cache_unlink(t,c); cache_newest(t,c); }
-             *out=(GlyphBitmap){c->width && c->height ? c->pixels : NULL,c->width,c->height,c->left,c->top,(int)((c->width+3)&~3u),false};
+-            *out=(GlyphBitmap){c->width && c->height ? c->pixels : NULL,c->width,c->height,c->left,c->top,(int)((c->width+3)&~3u),false};
++            *out=(GlyphBitmap){c->width && c->height ? c->pixels : NULL,c->width,c->height,c->left,c->top,(int)cached_stride(c),false,c->color};
              return ASTER_OK;
          }
 +#ifdef ASTER_XFONT_RUNTIME
@@ -853,30 +947,173 @@
      AsterStatus s=aster_font_size(t,glyph->font,raster_size); if (s!=ASTER_OK) return s;
      FT_Face face=aster_font(t,glyph->font)->face;
      bool embolden=glyph->bold;
-@@ -156,7 +176,9 @@
-     size_t stride=((size_t)b->width+3)&~(size_t)3;
+@@ -148,28 +178,39 @@
+         error=FT_Render_Glyph(face->glyph,FT_RENDER_MODE_NORMAL);
+     if (error) return aster_text_error(t,ASTER_CORRUPT);
+     FT_Bitmap *b=&face->glyph->bitmap;
+-    if (b->pixel_mode!=FT_PIXEL_MODE_GRAY && b->width && b->rows) return ASTER_UNSUPPORTED;
+-    if (b->width>INT_MAX || b->rows>INT_MAX || (b->rows && b->width>SIZE_MAX/b->rows)) return ASTER_LIMIT;
++    bool color=false;
++#ifdef ASTER_XFONT_COLOR
++    color=b->pixel_mode==FT_PIXEL_MODE_BGRA;
++#endif
++    if (!color && b->pixel_mode!=FT_PIXEL_MODE_GRAY && b->width && b->rows) return ASTER_UNSUPPORTED;
++    if (b->width>INT_MAX/4 || b->rows>INT_MAX || b->pitch==INT_MIN) return ASTER_LIMIT;
++    size_t row_bytes=(size_t)b->width*(color?4u:1u);
++    size_t pitch=b->pitch<0?(size_t)-b->pitch:(size_t)b->pitch;
++    if(b->rows && row_bytes && (!b->buffer || pitch<row_bytes || pitch>PTRDIFF_MAX/b->rows))return ASTER_LIMIT;
+     const uint8_t *pixels=b->buffer;
+     if (b->pitch<0 && b->rows) pixels+=(b->rows-1)*(size_t)(-b->pitch);
+-    *out=(GlyphBitmap){pixels,b->width,b->rows,face->glyph->bitmap_left,face->glyph->bitmap_top,b->pitch,false};
+-    size_t stride=((size_t)b->width+3)&~(size_t)3;
++    *out=(GlyphBitmap){pixels,b->width,b->rows,face->glyph->bitmap_left,face->glyph->bitmap_top,b->pitch,false,color};
++    size_t stride=(row_bytes+3)&~(size_t)3;
      if(stride>INT_MAX || (b->rows && stride>SIZE_MAX/b->rows))return ASTER_LIMIT;
      size_t size=stride*b->rows;
 -    if (size>SIZE_MAX-sizeof(AsterGlyphCache)-sizeof(AsterAllocation)) return ASTER_LIMIT;
-+    if (size>SIZE_MAX-sizeof(AsterGlyphCache)-sizeof(AsterAllocation)-axis_bytes) return ASTER_LIMIT;
++    if (size>SIZE_MAX-sizeof(AsterGlyphCache)-sizeof(AsterAllocation)-axis_bytes-paint_bytes) return ASTER_LIMIT;
 +    size_t bitmap_bytes=size;
-+    size+=axis_bytes;
++    size+=axis_bytes+paint_bytes;
      size_t charged=sizeof(AsterGlyphCache)+size+sizeof(AsterAllocation);
      if (charged>t->cache_limit) return ASTER_OK;
      while (t->cache_last && t->cache_bytes>t->cache_limit-charged) evict(t);
-@@ -166,6 +188,7 @@
-         .left=out->left,.top=out->top,.width=b->width,.height=b->rows,.bytes=charged};
-     for (unsigned row=0;row<b->rows;++row)
-         memcpy(c->pixels+(size_t)row*stride,pixels+(ptrdiff_t)row*b->pitch,b->width);
+     AsterGlyphCache *c=aster_allocate(t->owner,sizeof(*c)+size);
+     if (!c) return ASTER_NOMEM;
+     *c=(AsterGlyphCache){.bucket_next=t->cache_buckets[bucket],.font=glyph->font,.glyph=glyph->glyph,.size=raster_size,.bold=glyph->bold,
+-        .left=out->left,.top=out->top,.width=b->width,.height=b->rows,.bytes=charged};
+-    for (unsigned row=0;row<b->rows;++row)
+-        memcpy(c->pixels+(size_t)row*stride,pixels+(ptrdiff_t)row*b->pitch,b->width);
++        .left=out->left,.top=out->top,.width=b->width,.height=b->rows,.bytes=charged,.color=color};
++    if(row_bytes)for (unsigned row=0;row<b->rows;++row)
++        memcpy(c->pixels+(size_t)row*stride,pixels+(ptrdiff_t)row*b->pitch,row_bytes);
 +    if(axis_bytes)memcpy(c->pixels+bitmap_bytes,design,axis_bytes);
++    if(paint_bytes)memcpy(c->pixels+bitmap_bytes+axis_bytes,&foreground,paint_bytes);
      t->cache_buckets[bucket]=c;
      cache_newest(t,c);
      t->cache_bytes+=charged;
+-    out->pixels=c->width && c->height ? c->pixels : NULL; out->stride=(int)((c->width+3)&~3u);
++    out->pixels=c->width && c->height ? c->pixels : NULL; out->stride=(int)stride;
+     return ASTER_OK;
+ }
+ /* The font-wide outline bounds conservatively reject invisible glyphs before
+@@ -285,6 +326,26 @@
+     }
+     return run;
+ }
++#ifdef ASTER_XFONT_COLOR
++static void color_row(const uint8_t *src,int count,uint32_t *dst,uint8_t *mask,
++                      AsterColor ink,bool selected)
++{
++    for(int i=0;i<count;i++,src+=4){
++        if(mask || selected){
++            aster_pixel_ink_row(src+3,1,dst?dst+i:NULL,mask?mask+i:NULL,ink);
++            continue;
++        }
++        uint32_t a=fast_div255(src[3]*ink.a);
++        if(!a)continue;
++        uint32_t old=dst[i],inv=255-a;
++        uint32_t r=fast_div255(src[2]*ink.a)+fast_div255(((old>>16)&255)*inv);
++        uint32_t g=fast_div255(src[1]*ink.a)+fast_div255(((old>>8)&255)*inv);
++        uint32_t b=fast_div255(src[0]*ink.a)+fast_div255((old&255)*inv);
++        a+=fast_div255((old>>24)*inv);
++        dst[i]=(a<<24)|(r<<16)|(g<<8)|b;
++    }
++}
++#endif
+ static bool scale_glyph(AsterGlyph *glyph,double scale)
+ {
+     if(scale==1)return true;
+@@ -312,27 +373,27 @@
+         if(colors && glyph->span>=color_count)return ASTER_INVALID;
+         if(!isfinite(glyph->x)||!isfinite(glyph->y)||fabsf(glyph->x)>(float)(INT_MAX/4)||fabsf(glyph->y)>(float)(INT_MAX/4))return ASTER_LIMIT;
+         if(outside(l,glyph,clip))continue;
++        AsterColor normal=target.coverage?(AsterColor){255,255,255,255}:
++            paints?paints[glyph->span].color:colors?colors[glyph->span]:color;
+         size_t ci = i - g0;
+         if(cached_bms && ci<cached_count && cached_valid[ci]){
+             b=cached_bms[ci];
+         }else{
+-            s=bitmap(l,glyph,&b); if (s!=ASTER_OK) return s;
++            s=bitmap(l,glyph,normal,&b); if (s!=ASTER_OK) return s;
+         }
+         if(!b.width || !b.height || !b.pixels)continue;
+         int64_t x=(int64_t)lroundf(glyph->x)+b.left-left,y=(int64_t)lroundf(glyph->y)-b.top-top;
+         int64_t x0=x<0?-x:0,y0=y<0?-y:0,x1=(int64_t)target.width-x,y1=(int64_t)target.height-y;
+         if(x1>b.width)x1=b.width;if(y1>b.height)y1=b.height;
+         if(x0>=x1||y0>=y1)continue;
+-        AsterColor normal=target.coverage?(AsterColor){255,255,255,255}:
+-            paints?paints[glyph->span].color:colors?colors[glyph->span]:color;
+-        if(!target.highlight && target.pixels && !target.coverage && b.stride>0 &&
++        if(!b.color && !target.highlight && target.pixels && !target.coverage && b.stride>0 &&
+            target.width<=INT_MAX/4 && target.height<=INT_MAX){
+             ink_mask_argb8888(target.pixels,target.width,b.pixels,b.stride,
+                               (int)x0,(int)y0,(int)(x+x0),(int)(y+y0),
+                               (int)(x1-x0),(int)(y1-y0),normal);
+             continue;
+         }
+-        if(!target.highlight && b.stride>0 && !(b.stride&3) && !((uintptr_t)b.pixels&3) &&
++        if(!b.color && !target.highlight && b.stride>0 && !(b.stride&3) && !((uintptr_t)b.pixels&3) &&
+            (target.pixels || !(target.width&3)) && target.width<=INT_MAX/4 && target.height<=INT_MAX){
+             AsterInkMask mask={b.pixels,b.width,b.height,b.stride};
+             AsterInkTarget dest={target.pixels,target.coverage,target.width,target.height};
+@@ -347,6 +408,11 @@
+             for(int64_t col=x0;col<x1;){
+                 bool selected;
+                 int run=ink_run(target.highlight,(left+x+col+.5)/scale,(top+y+row+.5)/scale,scale,(int)(x1-col),&selected);
++#ifdef ASTER_XFONT_COLOR
++                if(b.color)color_row(coverage+4*col,run,target.pixels?target.pixels+at:NULL,
++                    target.coverage?target.coverage+at:NULL,selected?target.highlight->foreground:normal,selected);
++                else
++#endif
+                 aster_pixel_ink_row(coverage+col,run,target.pixels?target.pixels+at:NULL,
+                     target.coverage?target.coverage+at:NULL,selected?target.highlight->foreground:normal);
+                 at+=run;col+=run;
+@@ -414,7 +480,9 @@
+         if(!scale_glyph(&shifted,scale)){s=ASTER_LIMIT;goto done;}
+         if (colors && glyph->span>=color_count) { s=ASTER_INVALID; goto done; }
+         if(outside(l,glyph,clip)){if(clipped)*clipped=true;continue;}
+-        s=bitmap(l,glyph,&b); if (s!=ASTER_OK) goto done;
++        AsterColor ink=coverage?(AsterColor){255,255,255,255}:
++            paints?paints[glyph->span].color:colors?colors[glyph->span]:color;
++        s=bitmap(l,glyph,ink,&b); if (s!=ASTER_OK) goto done;
+         size_t ci = i - g0;
+         if (ci<cached_count && (b.immutable || !b.width || !b.height)) {
+             stack_bms[ci]=b; stack_valid[ci]=1;
+@@ -565,12 +633,13 @@
+         if(outside(l,&shifted,clip)){ if(clipped)*clipped=true; continue; }
+
+         GlyphBitmap b;
+-        s=bitmap(l,&shifted,&b);
++        s=bitmap(l,&shifted,p->color,&b);
+         if(s!=ASTER_OK)break;
+         if(!b.width || !b.height || !b.pixels)continue;
+
+         const AsterFont *af=aster_font(t,shifted.font);
+         if(!af){ s=ASTER_INVALID; break; }
++        if(b.color || af->design){s=ASTER_UNSUPPORTED;break;}
+         uint64_t key=gpu_glyph_atlas_key(af,shifted.glyph,shifted.size_26_6,shifted.bold);
+         float u0=0,v0=0,u1=0,v1=0;
+         s=aster_gpu_atlas_upload_glyph(g,key,b.width,b.height,b.pixels,b.stride,&u0,&v0,&u1,&v1,&atlas_gen);
 --- a/src/text/text.c
 +++ b/src/text/text.c
-@@ -121,12 +121,42 @@
+@@ -116,17 +116,56 @@
+     if (f->size == size) return ASTER_OK;
+     /* FreeType's TrueType driver needs at least one pixel. Smaller CSS sizes
+      * are shaped here at 1 px and scaled by the layout/raster consumers. */
++#ifdef ASTER_XFONT_COLOR
++    FT_Error error=xf_ft_size(f->face,size<64?64:size);
++#else
+     FT_Error error=FT_Set_Char_Size(f->face,0,size<64 ? 64 : size,72,72);
++#endif
+     if (error) return aster_text_error(t,ASTER_CORRUPT);
  #if !MCU_OPTIMIZE
-     hb_font_t *base=f->hb_base?f->hb_base:f->hb;hb_ft_font_changed(base);
+-    hb_font_t *base=f->hb_base?f->hb_base:f->hb;hb_ft_font_changed(base);
++    hb_font_t *base=f->hb_base?f->hb_base:f->hb;
++#ifdef ASTER_XFONT_COLOR
++    if(xf_fixed_color(f->face))xf_hb_fixed_size(base,size<64?64:size);
++    else
++#endif
++    hb_ft_font_changed(base);
      if(f->hb_base){int x,y;unsigned px,py;hb_font_get_scale(base,&x,&y);hb_font_get_ppem(base,&px,&py);
 -        hb_font_set_scale(f->hb,x,y);hb_font_set_ppem(f->hb,px,py);hb_font_set_ptem(f->hb,hb_font_get_ptem(base));}
 +        hb_font_set_scale(f->hb,x,y);hb_font_set_ppem(f->hb,px,py);hb_font_set_ptem(f->hb,hb_font_get_ptem(base));
@@ -918,7 +1155,7 @@
  void aster_text_trim_cache(AsterText *t)
  {
      if (!t) return;
-@@ -182,6 +212,9 @@
+@@ -182,6 +221,9 @@
      AsterTextLayout *ink=aster_allocate(t->owner,sizeof(*ink));
      if(!ink)return ASTER_NOMEM;
      *ink=(AsterTextLayout){.text=t,.next=t->layouts,.references=1};
@@ -928,7 +1165,7 @@
      if(ink->next)ink->next->prev=ink;
      t->layouts=ink;
      if(total){
-@@ -251,6 +284,9 @@
+@@ -251,6 +293,9 @@
  {
      if (!l) return;
      if(--l->references)return;
@@ -940,7 +1177,17 @@
      aster_free(l->text->owner,l->span_ranges); aster_free(l->text->owner,l->vertical); aster_free(l->text->owner,l->carets); aster_free(l->text->owner,l->glyphs); aster_free(l->text->owner,l->lines); aster_free(l->text->owner,l);
 --- a/src/text/text_internal.h
 +++ b/src/text/text_internal.h
-@@ -41,10 +41,13 @@
+@@ -13,6 +13,9 @@
+ #if !MCU_OPTIMIZE
+ #include "hb.h"
+ #include "hb-ft.h"
++#ifdef ASTER_XFONT_COLOR
++#include "xfont_color.h"
++#endif
+ #endif
+ enum {
+     ASTER_MAX_FONTS = 32,
+@@ -41,10 +44,13 @@
      size_t range_count;
      uint32_t id;
      bool fallback;
@@ -955,7 +1202,16 @@
      hb_font_t *hb,*hb_base;
  #endif
      AsterStatus io_status;
-@@ -81,7 +84,14 @@
+@@ -58,7 +64,7 @@
+     struct AsterGlyphCache *next, *prev, *bucket_next;
+     uint32_t font, glyph;
+     int size, left, top;
+-    bool bold;
++    bool bold, color;
+     unsigned width, height;
+     size_t bytes;
+     uint8_t pixels[];
+@@ -81,7 +87,14 @@
  } TextNominalGlyph;
  #endif
  #if !MCU_OPTIMIZE
@@ -971,7 +1227,7 @@
  typedef struct {
      uint32_t codepoint;
      int32_t x_advance;
-@@ -146,8 +156,20 @@
+@@ -146,8 +159,20 @@
      size_t vertical_count,vertical_capacity;
      TextSpanGlyphRange *span_ranges;
      uint32_t span_range_count;
@@ -992,7 +1248,7 @@
  void text_layout_build_span_ranges(AsterTextLayout *l);
  /* Slots never move: FreeType retains the address of the embedded stream. */
  static inline AsterFont *aster_font(AsterText *t,uint32_t id)
-@@ -165,6 +187,8 @@
+@@ -165,6 +190,8 @@
  AsterStatus aster_font_size(AsterText *text, uint32_t font, int size);
  AsterStatus aster_text_error(AsterText *text, AsterStatus fallback);
  void text_glyph_cache_remove_font(AsterText *text, uint32_t font);

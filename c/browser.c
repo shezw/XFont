@@ -1,6 +1,7 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "browser_internal.h"
+#include "xfont_color.h"
 #include <hb-ot.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -214,6 +215,14 @@ static bool segment(XF_GlyphRun *r, const char *line, int32_t len,
     XF_Position *dst=base+m->count;
     m->count+=count;
     FT_Size_Metrics fm=hb->face->size->metrics;
+    if (xf_fixed_color(hb->face)) {
+        int size26;
+        hb_font_get_scale(hb->font,NULL,&size26);
+        XF_DesignMetrics units=xf_ft_line_units(hb->face);
+        fm.ascender=FT_MulDiv(units.ascent,size26,units.em);
+        fm.descender=FT_MulDiv(units.descent,size26,units.em);
+        fm.height=FT_MulDiv(units.height,size26,units.em);
+    }
     if (fm.ascender>m->ascent) m->ascent=(int32_t)fm.ascender;
     if (fm.descender<m->descent) m->descent=(int32_t)fm.descender;
     if (fm.height>m->line_height) m->line_height=(int32_t)fm.height;
@@ -337,6 +346,28 @@ bool xf_run_raster(const XF_GlyphRun *r, size_t i, XF_Glyph *g) {
     g->advance=p->advance_x;
     g->offset_x=p->offset_x;
     g->offset_y=p->offset_y;
+    return true;
+}
+bool xf_run_bitmap(const XF_GlyphRun *r, size_t i, uint16_t palette,
+                   uint32_t foreground, XF_Bitmap *out) {
+    if (!out) return false;
+    *out=(XF_Bitmap){0};
+    const XF_Position *p=xf_run_at(r,i);
+    if (!p) return false;
+    XF_Entry *entry=r->fonts->faces+p->face;
+    if (!xf_instance_begin(entry)) return false;
+    FT_Face face=entry->hb->face;
+    int size26=face->size->metrics.y_ppem*64;
+    if (xf_fixed_color(face)) hb_font_get_scale(entry->hb->font,NULL,&size26);
+    FT_Error e=xf_ft_paint(face,p->id,size26,false,palette,foreground);
+    if (!xf_instance_ok(entry) || e) return false;
+    FT_GlyphSlot slot=face->glyph;
+    FT_Bitmap b=slot->bitmap;
+    XF_PixelFormat format=b.pixel_mode==FT_PIXEL_MODE_BGRA?XF_BGRA:XF_A8;
+    if (b.width && b.rows && (!b.buffer || (format==XF_A8 && b.pixel_mode!=FT_PIXEL_MODE_GRAY) ||
+        b.pitch<=0 || b.width>(unsigned)b.pitch/format || b.rows>SIZE_MAX/(size_t)b.pitch)) return false;
+    *out=(XF_Bitmap){b.buffer,b.width,b.rows,b.pitch>0?(size_t)b.pitch:0,
+                     slot->bitmap_left,slot->bitmap_top,format};
     return true;
 }
 bool xf_run_caret(const XF_GlyphRun *r, uint32_t byte, int64_t *pos) {

@@ -1,6 +1,8 @@
 /* XFont | X F O N T | 2026-12-29
  * @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com */
 #include "browser_internal.h"
+#include "xfont_color.h"
+#include <hb-ot.h>
 #include "xfont_axes.h"
 #include FT_MODULE_H
 #include <limits.h>
@@ -193,8 +195,13 @@ static XF_SourceStatus configure(XF_Instance *i,const XF_FontSpec *spec) {
         }
         if (xf_ft_design(f,&axes,coords)) return XF_SOURCE_INVALID;
     }
-    if (FT_Set_Char_Size(f,0,spec->size_26_6,72,72)) return XF_SOURCE_UNSUPPORTED;
-    return xf_hb_init(&i->hb,f)?XF_SOURCE_OK:XF_SOURCE_MEMORY;
+    if (xf_ft_size(f,(int32_t)spec->size_26_6)) return XF_SOURCE_UNSUPPORTED;
+    if (!xf_hb_init(&i->hb,f)) return XF_SOURCE_MEMORY;
+    if (xf_fixed_color(f)) {
+        hb_ot_font_set_funcs(i->hb.font);
+        xf_hb_fixed_size(i->hb.font,(int32_t)spec->size_26_6);
+    }
+    return XF_SOURCE_OK;
 }
 
 XF_SourceStatus xf_fonts_add_face(XF_FontSet *set, XF_Face *s, const XF_FontSpec *spec) {

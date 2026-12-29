@@ -24,6 +24,18 @@ extern "C" fn xf_cx_caret(void* run, u32 byte, i64* position) -> bool;
 extern "C" fn xf_cx_hit(void* run, i64 position, u32* byte) -> bool;
 extern "C" fn xf_cx_mask(void* run, usize index, i32* left, i32* top,
     usize* width, usize* height) -> const u8*?;
+extern "C" fn xf_cx_bitmap(void* run, usize index, u16 palette, u32 foreground, i32* left,
+    i32* top, usize* w, usize* h, usize* stride, u32* format) -> const u8*?;
+
+pub struct XBitmap {
+    i32 left;
+    i32 top;
+    usize width;
+    usize height;
+    usize stride;
+    u32 format;   // 1 A8, 4 premultiplied BGRA
+    const u8[] pixels;
+}
 
 pub struct XFontFace {
     ro void*? handle;
@@ -176,7 +188,19 @@ pub struct XGlyphRun {
         return false;
     }
 
-    // Borrowed A8 pixels. Consume before the next use of this face.
+    // Both pixel views borrow until the next use of this face.
+    fn bitmap(usize index, XBitmap out, u16 palette = 0, u32 foreground = 0) -> bool {
+        if index >= self.count { return false; }
+        if let ctx = self.handle {
+            if let data = xf_cx_bitmap(ctx,index,palette,foreground,&out.left,&out.top,
+                    &out.width,&out.height,&out.stride,&out.format) {
+                out.pixels = slice_from(data,out.stride*out.height);
+                return true;
+            }
+        }
+        return false;
+    }
+
     fn glyph(usize index, XGlyph g) -> bool {
         XPosition p;
         if !self.position(index,p) { return false; }

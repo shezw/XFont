@@ -86,6 +86,17 @@ bool xf_run_shape(XF_GlyphRun *, XF_FontSet *, const char *line, size_t bytes,
 XF_Metrics xf_run_metrics(const XF_GlyphRun *);
 const XF_Position *xf_run_at(const XF_GlyphRun *, size_t visual_index);
 bool xf_run_raster(const XF_GlyphRun *, size_t visual_index, XF_Glyph *);
+typedef enum { XF_A8=1, XF_BGRA=4 } XF_PixelFormat;
+typedef struct {
+    const uint8_t *pixels;
+    size_t width, height, stride;
+    int32_t left, top;
+    XF_PixelFormat format;
+} XF_Bitmap;
+/* Borrowed until the next use of the same face. Palette 0 is the default.
+ * foreground is 0xRRGGBB for CPAL foreground layers. BGRA is premultiplied. */
+bool xf_run_bitmap(const XF_GlyphRun *, size_t visual_index, uint16_t palette,
+                   uint32_t foreground, XF_Bitmap *);
 /* The inline coordinate grows right/down from the visual origin, in 26.6.
  * Caret stops are grapheme boundaries, including inside ligatures. */
 bool xf_run_caret(const XF_GlyphRun *, uint32_t byte, int64_t *coordinate);

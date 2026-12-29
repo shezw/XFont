@@ -83,6 +83,15 @@ bool xf_cx_position(void *run, size_t index, uint32_t *face, uint32_t *id, uint3
 
 bool xf_cx_caret(void *run, uint32_t byte, int64_t *pos) { return xf_run_caret(run,byte,pos); }
 bool xf_cx_hit(void *run, int64_t pos, uint32_t *byte) { return xf_run_hit(run,pos,byte); }
+const uint8_t *xf_cx_bitmap(void *run, size_t index, uint16_t palette, uint32_t foreground,
+                           int32_t *left, int32_t *top, size_t *w, size_t *h,
+                           size_t *stride, uint32_t *format) {
+    static const uint8_t blank=0;
+    XF_Bitmap b;
+    if (!xf_run_bitmap(run,index,palette,foreground,&b)) return NULL;
+    *left=b.left; *top=b.top; *w=b.width; *h=b.height; *stride=b.stride; *format=b.format;
+    return b.width && b.height ? b.pixels : &blank;
+}
 const uint8_t *xf_cx_mask(void *run, size_t index, int32_t *left, int32_t *top,
                           size_t *width, size_t *height) {
     static const uint8_t blank=0;

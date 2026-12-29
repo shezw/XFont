@@ -78,6 +78,12 @@ fn inspect_line(const char* latin, const char* cjk) {
 
 `caret` 和 `hit` 使用沿行向右或向下递增的 26.6 坐标。连字优先读取 GDEF 光标位置，没有可用数据时在字素间均分。字形位置保留 HarfBuzz 的 Y 轴向上约定。`glyph` 返回的遮罩借用字体槽，下一次使用同一字体前应完成合成。
 
+### 彩色字形
+
+`run.bitmap(i,image,palette: 0,foreground: 0x112233)` 返回 `XBitmap`。按 `stride` 字节换行。格式 1 是灰度遮罩，格式 4 是[预乘透明度的 BGRA](https://freetype.org/freetype2/docs/reference/ft2-basic_types.html#ft_pixel_mode)。像素借用到下次使用同一字体。调色板和前景色仅参与绘制。整段不透明度在合成时处理。
+
+支持 COLR v0/CPAL，位图依赖 FreeType 启用对应解码器，例如 CBDT 和 sbix 的 PNG。固定字号优先选择不小于目标的最小位图，超出时用最大档，按目标字号重新采样。位置始终使用请求字号，缩放后的单边上限为 8,192 像素。仅含 COLR v1 绘图树或 SVG 的字形尚无专用绘制器。独立 XFP1 包仍为灰度。
+
 ### 字体来源与实例
 
 单次使用可以直接 `fonts.add(path,32)`。同一文件需要多个字号、不同轴值或 TTC 索引时，先打开一个 `XFontFace`，再调用 `fonts.attach(face,32,index: 0,axes: "wght=650,wdth=90")`。每个实例保留独立的 FreeType 与 HarfBuzz 字体状态。轴值按字体范围截取，后面的同名项优先，某个后备字体没有的轴会跳过。最多 32 个轴。
@@ -107,7 +113,8 @@ cmake --build build/unicode
 python3 tests/make_fonts.py build/fixtures
 build/unicode/xfont-browser-check "$FONTS" build/fixtures
 build/unicode/xfont-face-check build/fixtures "$FONTS"
-build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf
+build/unicode/xfont-color-check build/fixtures
+build/unicode/xfont-browser "$FONTS/NotoSans-Regular.ttf" "$FONTS/NotoSansCJKsc-Regular.otf" build/fixtures/variable.ttf build/fixtures/layers.ttf
 ```
 
 打包器输入为 UTF-8，每行一段，保留空格，忽略空行、合并重复段。最后两个参数为可选语言和独立字符。单包对应一个 face 的默认实例和一个整数像素字号。仅支持可栅格化的灰度轮廓字形，遇缺字或超限会拒绝打包。固定包保存 HarfBuzz 结果和去重后的遮罩，设备无需链接这两个宿主依赖。长文、大字集或许多字号需实测总资源成本。

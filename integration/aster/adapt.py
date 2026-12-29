@@ -37,7 +37,11 @@ if src.name == "layout.c":
         text = '#include "xfont_shape.h"\n' + text
 elif src.name == "raster.c":
     edit("    bool embolden=glyph->bold;", "    if (error) return aster_text_error(t,ASTER_CORRUPT);",
-         """    FT_Error error = xf_ft_render(face,glyph->glyph,raster_size,glyph->bold);
+         """#ifdef ASTER_XFONT_COLOR
+    FT_Error error = xf_ft_paint(face,glyph->glyph,raster_size,glyph->bold,0,foreground);
+#else
+    FT_Error error = xf_ft_render(face,glyph->glyph,raster_size,glyph->bold);
+#endif
 #ifdef XFONT_AUDIT
     if (!error) xf_audit_glyph(glyph->font, glyph->glyph, raster_size, glyph->bold, face);
 #endif
