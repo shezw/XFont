@@ -17,6 +17,10 @@ export ASTER="$PWD/build/aster-browser"
 
 ### 可变字体
 
+按 [CSS Fonts 的 font 简写](https://www.w3.org/TR/css-fonts-4/#font-prop)，`font: italic small-caps 600 condensed 40px/72px VF` 可指定小型大写与宽度关键词。宽度百分比请写在 `font-stretch` 或 `font-width` 长属性上。小型大写使用字体的 `smcp` 替换。浏览器补丁同时处理 CSSOM 和 Canvas 的简写，Canvas 忽略行高。合成的三轴测试字体中，四个 `e` 在 40 px 时的压缩、常规、扩展宽度分别为 48、80、120 px。
+
+继承属性 [`font-synthesis-weight: none`](https://www.w3.org/TR/css-fonts-4/#font-synthesis-weight) 关闭合成粗体。它不参与 `font` 的隐式重置，仍允许使用字体提供的 `wght` 轴。
+
 已选中的字体若提供相应轴，`font-weight`、`font-stretch` 长属性、斜体和倾斜样式会设置轴值。按 [CSS Fonts 4](https://www.w3.org/TR/css-fonts-4/#font-optical-sizing-def) 的光学尺寸规则，自动模式使用 CSS 字号，`none` 保留默认轴值。最后应用 `font-variation-settings`，同名轴取末项，坐标限制在字体给出的区间。轴先参与 `ch` 和 `ex` 度量。每段保留实际使用的坐标，绘制、重绘和位图复用都检查同一实例。
 
 用 `tests/make_fonts.py` 生成测试字体后，给 `browser.py` 传 `--fixtures build/fixtures`。测试覆盖显式轴、高层属性、同一行交替字重和 `2ch` 布局。也可用 `--variable-cjk /path/to/NotoSansCJKsc-VF.ttf` 检查真实中文字体。与短文本缓存阶段相比，本轮 28 场对照增加 674 到 1,554 字节实例堆峰值，塑形次数、位图加载量和像素都相同。对照期间如果 Roman 开发树更新，可给两边的 `drivers.py` 传相同的 `--roman-object /path/to/roman.c.o` 固定绘制版本。

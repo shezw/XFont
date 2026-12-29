@@ -81,6 +81,12 @@ input,textarea{{width:420px;height:82px}}
           "low and high level ligature switches disagree")
     check(render("inherited", '<section style="font-kerning:none">'+label+'</section>')[0]==off,
           "font-kerning did not inherit")
+    check(render("font-reset",label,"font-kerning:none;font:48px/72px Latin,Han")[0]==default,
+          "font shorthand did not reset kerning")
+    synthetic = render("fake-bold",label,"font-weight:bold")[0]
+    plain = render("no-fake",'<section style="font-synthesis-weight:none">'+label+'</section>',
+                   "font:bold 48px/72px Latin,Han")[0]
+    check(synthetic!=default and plain==default, "synthetic weight policy or inheritance")
     mixed, _ = render("mixed", label+label, extra=".sample + .sample{font-kerning:none}")
     stride = WIDTH*72*4
     check(mixed[:stride]==default[:stride] and mixed[stride:3*stride]==off[:2*stride],
@@ -132,6 +138,16 @@ input,textarea{{width:420px;height:82px}}
             test, ids = render(name+"-fallback", value, extra=faces+"body{font-family:A,B}")
             check(test==control and ids==[gid], f"{name} failed cluster fallback with {ids}")
         print("Variation selectors, joined emoji, flag pairs and canonical equivalence passed")
+        def caps(name, css):
+            return render("caps-"+name, "e", extra=faces+"body{font-family:B;"+css+"}")
+
+        small, gids = caps("shorthand", "font:small-caps 48px/72px B")
+        check(gids==[9] and small==caps("longhand","font-variant-caps:small-caps")[0] and
+              small==caps("smcp","font-feature-settings:'smcp' 1")[0], "small caps shaping")
+        for bad in ("all-small-caps", "small-caps small-caps", "condensed expanded",
+                    "normal normal normal normal small-caps"):
+            check(caps("invalid-"+bad.replace(" ","-"), "font:"+bad+" 48px/72px B")[1]==[2],
+                  "invalid shorthand accepted: "+bad)
         shutil.copyfile(fixtures/"variable.ttf", app/"variable.ttf")
         variable = ("@font-face{font-family:VF;src:url('variable.ttf')}"
                     "body{font-family:VF;font-size:40px}")
@@ -143,6 +159,8 @@ input,textarea{{width:420px;height:82px}}
         thin = vf("thin", "font-weight:100")
         thick = vf("thick", "font-weight:900")
         check(len({regular,thin,thick})==3, "CSS weight not reflected in variable ink")
+        check(vf("no-synthesis","font-synthesis-weight:none;font-weight:900")==thick,
+              "turning off synthetic weight changed a real weight axis")
         check(vf("explicit", "font-variation-settings:'wght' 900")==thick, "weight axis mismatch")
         check(vf("override", "font-weight:900;font-variation-settings:'wght' 100")==thin,
               "explicit weight must suppress synthetic bold")
@@ -152,7 +170,39 @@ input,textarea{{width:420px;height:82px}}
         check(vf("no-value","font-variation-settings:'wght'")==regular, "missing axis value")
         wide = vf("wide", "font-stretch:125%")
         check(wide!=regular and wide==vf("by-width","font-variation-settings:'wdth' 125") and
-              wide==vf("expanded","font-stretch:expanded"), "font stretch axis")
+              wide==vf("expanded","font-stretch:expanded") and
+              wide==vf("width-alias","font-width:expanded") and
+              wide==vf("shorthand","font:expanded 40px/72px VF"), "font stretch axis")
+        render("font-cssom", """<span id="demo">eeee</span><canvas id="can"></canvas>
+<script>
+const target=document.getElementById("demo"), style=target.style;
+style.font="expanded 400 small-caps italic 40px/72px VF";
+const font=style.font, computed=getComputedStyle(target).font;
+const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+check(font==="italic small-caps 400 expanded 40px / 72px VF",font);
+check(computed==="italic small-caps expanded 40px / 72px VF",computed);
+check(style.fontWidth==="expanded" && style.fontStretch==="expanded","width alias");
+check(style.fontVariantCaps==="small-caps","caps alias");
+const width=target.getBoundingClientRect().width;
+const ctx=document.getElementById("can").getContext("2d");
+ctx.font=font;
+check(ctx.font==="italic small-caps expanded 40px VF",ctx.font);
+check(ctx.measureText("eeee").width===width && width===120,"DOM and Canvas width");
+ctx.font="condensed 40px VF";
+check(ctx.measureText("eeee").width===48,"condensed");
+ctx.font="condensed expanded 40px VF";
+check(ctx.font==="condensed 40px VF","invalid Canvas input");
+ctx.font="40px VF";
+check(ctx.measureText("eeee").width===80,"reset");
+style.fontVariantCaps="all-small-caps";
+check(style.font==="","unrepresentable caps");
+style.font="40px VF";
+style.fontStretch="123%";
+check(style.font==="","unrepresentable width");
+console.log("xfont-cssom-ok");
+</script>""", extra=variable)
+        check("xfont-cssom-ok" in (work/"font-cssom.log").read_text(), "CSSOM script did not complete")
+        print("Font shorthand, CSSOM, Canvas metrics, width alias and synthetic weight policy passed")
         competing = ("@font-face{font-family:Pair;src:url('base.ttf');font-stretch:normal}"
                      "@font-face{font-family:Pair;src:url('variable.ttf');font-stretch:125%}"
                      "body{font-family:Pair;font-size:40px}")

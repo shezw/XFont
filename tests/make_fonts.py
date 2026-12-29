@@ -52,6 +52,7 @@ def make(path, full):
     b.setupMaxp()
     if full:
         addOpenTypeFeaturesFromString(b.font, """
+            feature smcp { sub e by eacute; } smcp;
             feature rlig {
                 sub woman joiner laptop by technologist;
                 sub regionC regionN by flag;

@@ -102,14 +102,14 @@
      if (p==CSS_ALL) return ASTER_OK;
      HtmlBuffer parts[12]={0}; AsterStatus status=ASTER_OK;
 +    if(p==CSS_FONT){
-+        for(size_t i=5;i<count;++i){
++        for(size_t i=CSS_FONT_COMPONENTS;i<count;++i){
 +            HtmlBuffer extra={0};
 +            AsterStatus check=css_entry_serialize(b,&b->entries[indexes[i]],false,&extra);
 +            bool initial=check==ASTER_OK && !strcmp(html_string(&extra),css_property_initial(properties[i]));
 +            html_buffer_free(b->owner,&extra);
 +            if(!initial)return check;
 +        }
-+        count=5;
++        count=CSS_FONT_COMPONENTS;
 +    }
      if (count>12) return ASTER_INVALID;
      for (size_t i=0;i<count && status==ASTER_OK;++i) status=css_entry_serialize(b,&b->entries[indexes[i]],false,&parts[i]);
@@ -183,15 +183,63 @@
      if(p==CSS_GRID || p==CSS_GRID_TEMPLATE)return css_grid_definition_resolved(s,p,NULL,NULL,out);
      CssProperty properties[CSS_LONGHAND_COUNT]; size_t count=css_property_longhands(p,properties);
 +    if(p==CSS_FONT){
-+        for(size_t i=5;i<count;++i){
++        for(size_t i=CSS_FONT_COMPONENTS;i<count;++i){
 +            const CssComputedValue *v=css_computed_value(s,properties[i]);
 +            if(!v || v->kind!=CSS_COMPUTED_KEYWORD || v->keyword)return ASTER_OK;
 +        }
-+        count=5;
++        count=CSS_FONT_COMPONENTS;
 +    }
      if (count>12) return ASTER_INVALID;
      HtmlBuffer parts[12]={0}; AsterStatus status=ASTER_OK;
      if (p==CSS_BORDER_RADIUS) {
+--- a/src/css/font_shorthand.c
++++ b/src/css/font_shorthand.c
+@@ -7,14 +7,17 @@
+ AsterStatus css_canvas_font(Aster *a,AsterStringView value,const CssComputed *parent,const CssComputed *initial,const CssComputeEnvironment *env,CssComputed **out)
+ {
+     if(!out)return ASTER_INVALID;*out=NULL;if(!a || !env || (!value.data && value.length))return ASTER_INVALID;
+-    CssSyntax syntax;AsterStatus status=css_tokenize(a,value.data,value.length,false,&syntax);CssAssignment parts[5];
++    CssSyntax syntax;AsterStatus status=css_tokenize(a,value.data,value.length,false,&syntax);CssAssignment parts[CSS_FONT_COMPONENTS];
+     if(status==ASTER_OK){CssRange range={0,(uint32_t)syntax.count-1};while(range.end && syntax.tokens[range.end-1].kind==CSS_SPACE)--range.end;
+         if(!css_font_expansion(&syntax,range,parts))status=ASTER_INVALID;
+         /* CanvasRenderingContext2D.font disregards a parsed line height. */
+-        parts[3]=(CssAssignment){.property=CSS_LINE_HEIGHT,.source=CSS_LINE_HEIGHT,.literal="normal"};}
++        parts[5]=(CssAssignment){.property=CSS_LINE_HEIGHT,.source=CSS_LINE_HEIGHT,.literal="normal"};}
+     if(status==ASTER_OK){CssCascadeResult *cascade=aster_allocate(a,sizeof(*cascade));if(!cascade)status=ASTER_NOMEM;
+         else{*cascade=(CssCascadeResult){.owner=a};for(unsigned i=0;i<CSS_PHYSICAL_COUNT;++i)cascade->values[i].wide=CSS_INITIAL;
+-            for(unsigned i=0;i<5;++i)cascade->values[parts[i].property]=(CssCascadedValue){.syntax=&syntax,.assignment=parts[i],.specified=true};
++            for(unsigned i=0;i<CSS_FONT_COMPONENTS;++i){
++                cascade->values[parts[i].property]=(CssCascadedValue){.syntax=&syntax,.assignment=parts[i],.specified=true};
++                if(parts[i].property>=CSS_GRID_TEMPLATE_AREAS && !parts[i].literal)cascade->non_core_mask|=2u;
++            }
+             status=css_computed_create(a,cascade,parent,initial,env,out);css_cascade_result_destroy(cascade);}
+     }
+     css_syntax_destroy(&syntax);return status;
+@@ -25,8 +28,13 @@
+ {
+     if(!s || !out)return ASTER_INVALID;AsterStatus status=ASTER_OK;
+     if(!css_computed_keyword(s,CSS_FONT_STYLE,"normal")){status=css_value_serialize(s,CSS_FONT_STYLE,&s->values[CSS_FONT_STYLE],out);if(status==ASTER_OK)status=append(s,out," ");}
++    if(status==ASTER_OK && !css_computed_keyword(s,CSS_FONT_VARIANT_CAPS,"normal"))status=append(s,out,"small-caps ");
+     if(status==ASTER_OK && s->values[CSS_FONT_WEIGHT].data.number!=400){
+         status=s->values[CSS_FONT_WEIGHT].data.number==700?append(s,out,"bold"):css_serialize_number(s->owner,s->values[CSS_FONT_WEIGHT].data.number,out);if(status==ASTER_OK)status=append(s,out," ");}
++    if(status==ASTER_OK && !css_computed_keyword(s,CSS_FONT_STRETCH,"normal")){
++        status=css_value_serialize(s,CSS_FONT_STRETCH,css_computed_value(s,CSS_FONT_STRETCH),out);
++        if(status==ASTER_OK)status=append(s,out," ");
++    }
+     if(status==ASTER_OK)status=css_serialize_number(s->owner,s->values[CSS_FONT_SIZE].data.number,out);
+     if(status==ASTER_OK)status=append(s,out,"px ");
+     if(status==ASTER_OK)status=css_value_serialize(s,CSS_FONT_FAMILY,&s->values[CSS_FONT_FAMILY],out);return status;
+--- a/src/css/font_shorthand.h
++++ b/src/css/font_shorthand.h
+@@ -4,7 +4,7 @@
+ #define ASTER_CSS_FONT_SHORTHAND_H
+ #include "computed.h"
+ #include "../canvas/font.h"
+-/* Font subset shared with Canvas: normal/italic/oblique, weight, size,
++/* Shared with Canvas: style, small-caps, weight, width keyword, size,
+  * optional line-height and family list. Unsupported variants are rejected.
+  * Canvas ignores parsed line-height, and rejects CSS-wide/var() syntax. */
+ AsterStatus css_canvas_font(Aster *,AsterStringView,const CssComputed *parent,const CssComputed *initial,const CssComputeEnvironment *,CssComputed **);
 --- a/src/css/properties.c
 +++ b/src/css/properties.c
 @@ -3,6 +3,7 @@
@@ -202,7 +250,15 @@
  #include "transform.h"
  #include "motion.h"
  #include "variables.h"
-@@ -360,6 +361,11 @@
+@@ -94,6 +95,7 @@
+     return i==view.length && !name[i];
+ }
+ const CssPropertyAlias css_property_aliases[]={
++    {CSS_FONT_STRETCH,"font-width","fontWidth"},
+     {CSS_APPEARANCE,"-webkit-appearance","webkitAppearance"},
+     {CSS_USER_SELECT,"-webkit-user-select","webkitUserSelect"},
+     {CSS_MASK,"-webkit-mask","webkitMask"},
+@@ -360,6 +362,11 @@
          count=components(s,r,parts,2); if (count!=2) return false;
          if (keyword(s,parts[0],"safe unsafe")) return keyword(s,parts[1],"start end center flex-start flex-end self-start self-end left right") && keyword(s,parts[1],p->keywords);
          return id!=CSS_JUSTIFY_CONTENT && keyword(s,parts[0],"first last") && ident(s,parts[1],"baseline");
@@ -214,17 +270,81 @@
      case CSS_GRAMMAR_FONT_FAMILY: return family(s,r);
      case CSS_GRAMMAR_FONT_WEIGHT:
          return numeric(s,r,CSS_NUMBER_VALUE,NONNEG,&n) && (n.math || (n.value>=1 && n.value<=1000));
-@@ -435,6 +441,7 @@
+@@ -376,34 +383,43 @@
+ { add(out,property,source,(CssRange){0},properties[property].initial); }
+ static bool font_word(const CssSyntax *s,CssRange r,const char *value)
+ {return r.end==r.begin+1 && s->tokens[r.begin].kind==CSS_IDENT && css_equal(s,s->tokens[r.begin].text,value,true);}
+-bool css_font_expansion(const CssSyntax *s,CssRange all,CssAssignment out[5])
+-{
+-    const CssProperty properties[]={CSS_FONT_STYLE,CSS_FONT_WEIGHT,CSS_FONT_SIZE,CSS_LINE_HEIGHT,CSS_FONT_FAMILY};
+-    for(unsigned i=0;i<5;++i)out[i]=(CssAssignment){.property=properties[i],.source=CSS_FONT,.literal=css_property_initial(properties[i])};
+-    uint32_t at=css_space(s,all.begin,all.end);bool style=false,weight=false;unsigned normal=0;
++static const CssProperty font_parts[CSS_FONT_COMPONENTS]={
++    CSS_FONT_STYLE,CSS_FONT_VARIANT_CAPS,CSS_FONT_WEIGHT,CSS_FONT_STRETCH,
++    CSS_FONT_SIZE,CSS_LINE_HEIGHT,CSS_FONT_FAMILY
++};
++bool css_font_expansion(const CssSyntax *s,CssRange all,CssAssignment out[CSS_FONT_COMPONENTS])
++{
++    for(unsigned i=0;i<CSS_FONT_COMPONENTS;++i)
++        out[i]=(CssAssignment){.property=font_parts[i],.source=CSS_FONT,.literal=css_property_initial(font_parts[i])};
++    uint32_t at=css_space(s,all.begin,all.end);unsigned prefixes=0;
+     while(at<all.end){uint32_t end=css_skip(s,at);if(end>all.end)return false;CssRange r={at,end};
+         if(css_property_value_valid(CSS_FONT_SIZE,s,r)){
+-            out[2].value=r;out[2].literal=NULL;at=css_space(s,end,all.end);break;
+-        }
+-        if(font_word(s,r,"normal")){if(++normal+(unsigned)style+(unsigned)weight>4)return false;}
+-        else if(!style && css_property_value_valid(CSS_FONT_STYLE,s,r)){
++            out[4].value=r;out[4].literal=NULL;at=css_space(s,end,all.end);break;
++        }
++        if(++prefixes>4)return false;
++        if(font_word(s,r,"normal")){at=css_space(s,end,all.end);continue;}
++        unsigned slot;
++        if(css_property_value_valid(CSS_FONT_STYLE,s,r)){
+             if(font_word(s,r,"oblique")){uint32_t next=css_space(s,end,all.end);
+                 if(next<all.end){uint32_t stop=css_skip(s,next);CssRange extended={at,stop};
+                     if(stop<=all.end && css_property_value_valid(CSS_FONT_STYLE,s,extended)){r=extended;end=stop;}}
+             }
+-            out[0].value=r;out[0].literal=NULL;style=true;
+-        }else if(!weight && css_property_value_valid(CSS_FONT_WEIGHT,s,r)){out[1].value=r;out[1].literal=NULL;weight=true;}
++            slot=0;
++        }else if(font_word(s,r,"small-caps"))slot=1;
++        else if(css_property_value_valid(CSS_FONT_WEIGHT,s,r))slot=2;
++        else if(s->tokens[at].kind==CSS_IDENT && css_property_value_valid(CSS_FONT_STRETCH,s,r))slot=3;
+         else return false;
+-        if(normal+(unsigned)style+(unsigned)weight>4)return false;at=css_space(s,end,all.end);
+-    }
+-    if(out[2].literal || at>=all.end)return false;
++        if(!out[slot].literal)return false;
++        out[slot].value=r;out[slot].literal=NULL;at=css_space(s,end,all.end);
++    }
++    if(out[4].literal || at>=all.end)return false;
+     if(s->tokens[at].kind==CSS_DELIM && css_equal(s,s->tokens[at].text,"/",false)){
+         at=css_space(s,at+1,all.end);if(at>=all.end)return false;uint32_t end=css_skip(s,at);
+         if(end>all.end || !css_property_value_valid(CSS_LINE_HEIGHT,s,(CssRange){at,end}))return false;
+-        out[3].value=(CssRange){at,end};out[3].literal=NULL;at=css_space(s,end,all.end);
++        out[5].value=(CssRange){at,end};out[5].literal=NULL;at=css_space(s,end,all.end);
+     }
+     if(at>=all.end || !css_property_value_valid(CSS_FONT_FAMILY,s,(CssRange){at,all.end}))return false;
+-    out[4].value=(CssRange){at,all.end};out[4].literal=NULL;return true;
++    out[6].value=(CssRange){at,all.end};out[6].literal=NULL;return true;
+ }
+ static void targets(CssProperty p,CssExpansion *out)
+ {
+@@ -433,8 +449,9 @@
+         reset(out,CSS_TEXT_DECORATION_COLOR,p);
+         reset(out,CSS_TEXT_DECORATION_THICKNESS,p);
      } else if (p==CSS_FONT) {
-         const CssProperty parts[]={CSS_FONT_STYLE,CSS_FONT_WEIGHT,CSS_FONT_SIZE,CSS_LINE_HEIGHT,CSS_FONT_FAMILY};
-         for (size_t i=0;i<5;++i) reset(out,parts[i],p);
-+        for(CssProperty i=CSS_FONT_KERNING;i<=CSS_FONT_VARIANT_POSITION;++i)reset(out,i,p);
+-        const CssProperty parts[]={CSS_FONT_STYLE,CSS_FONT_WEIGHT,CSS_FONT_SIZE,CSS_LINE_HEIGHT,CSS_FONT_FAMILY};
+-        for (size_t i=0;i<5;++i) reset(out,parts[i],p);
++        for(size_t i=0;i<CSS_FONT_COMPONENTS;++i)reset(out,font_parts[i],p);
++        for(CssProperty i=CSS_FONT_KERNING;i<=CSS_FONT_VARIANT_POSITION;++i)
++            if(i!=CSS_FONT_VARIANT_CAPS && i!=CSS_FONT_STRETCH)reset(out,i,p);
      } else if (p==CSS_FLEX) {
          reset(out,CSS_FLEX_GROW,p); reset(out,CSS_FLEX_SHRINK,p); reset(out,CSS_FLEX_BASIS,p);
      } else if (p==CSS_FLEX_FLOW) { reset(out,CSS_FLEX_DIRECTION,p); reset(out,CSS_FLEX_WRAP,p); }
 --- a/src/css/properties.def
 +++ b/src/css/properties.def
-@@ -180,6 +180,16 @@
+@@ -180,6 +180,17 @@
  P(VIEW_TRANSITION_NAME,"view-transition-name","none",CONTAINER_NAME,0,"none")
  P(TABLE_LAYOUT,"table-layout","auto",KEYWORD,0,"auto fixed")
  P(CLIP_PATH,"clip-path","none",CLIP_PATH,0,"none")
@@ -238,6 +358,7 @@
 +P(FONT_VARIANT_NUMERIC,"font-variant-numeric","normal",OT_VARIANT,INHERITED,"normal")
 +P(FONT_VARIANT_EAST_ASIAN,"font-variant-east-asian","normal",OT_VARIANT,INHERITED,"normal")
 +P(FONT_VARIANT_POSITION,"font-variant-position","normal",OT_VARIANT,INHERITED,"normal")
++P(FONT_SYNTHESIS_WEIGHT,"font-synthesis-weight","auto",KEYWORD,INHERITED,"auto none")
  P(CLIP,"clip","auto",CLIP,0,"auto")
  #if SVG_ENABLE
  P(FILL,"fill","black",SVG_PAINT,INHERITED,"none")
@@ -252,6 +373,62 @@
      CSS_GRAMMAR_FONT_STYLE,CSS_GRAMMAR_LINE_HEIGHT,CSS_GRAMMAR_TRANSFORM,CSS_GRAMMAR_TRANSLATE,CSS_GRAMMAR_ROTATE,CSS_GRAMMAR_SCALE,CSS_GRAMMAR_ORIGIN,CSS_GRAMMAR_CONTENT,CSS_GRAMMAR_MOTION,CSS_GRAMMAR_SHADOW,CSS_GRAMMAR_TEXT_SHADOW,CSS_GRAMMAR_BACKGROUND,CSS_GRAMMAR_FILTER,CSS_GRAMMAR_GRID_TRACKS,CSS_GRAMMAR_GRID_LINE,CSS_GRAMMAR_GRID_FLOW,CSS_GRAMMAR_GRID_AREAS,CSS_GRAMMAR_POSITION,CSS_GRAMMAR_OBJECT_FIT,CSS_GRAMMAR_ASPECT_RATIO,CSS_GRAMMAR_SCROLLBAR_GUTTER,CSS_GRAMMAR_TEXT_DECORATION_LINE,CSS_GRAMMAR_CONTAIN,CSS_GRAMMAR_COLOR_SCHEME,CSS_GRAMMAR_CONTAINER_NAME,CSS_GRAMMAR_SCROLL_SNAP_TYPE,CSS_GRAMMAR_SCROLL_SNAP_ALIGN,CSS_GRAMMAR_CLIP_PATH,CSS_GRAMMAR_CLIP
  #if SVG_ENABLE
      ,CSS_GRAMMAR_SVG_PAINT,CSS_GRAMMAR_SVG_LENGTH,CSS_GRAMMAR_SVG_REFERENCE
+@@ -85,7 +85,8 @@
+ size_t css_property_longhands(CssProperty,CssProperty out[CSS_LONGHAND_COUNT]);
+ /* Validation/expansion allocates nothing. A false result means discard the
+  * entire declaration. The syntax arena must outlive returned token ranges. */
+-bool css_font_expansion(const CssSyntax *,CssRange,CssAssignment out[5]);
++enum { CSS_FONT_COMPONENTS=7 };
++bool css_font_expansion(const CssSyntax *,CssRange,CssAssignment out[CSS_FONT_COMPONENTS]);
+ bool css_expand(CssProperty,const CssSyntax *,CssRange,CssExpansion *);
+ /* Longhand grammar only; does not accept CSS-wide keywords or var(). */
+ bool css_property_value_valid(CssProperty,const CssSyntax *,CssRange);
+--- a/src/css/serialize.c
++++ b/src/css/serialize.c
+@@ -1,6 +1,7 @@
+ /* Aster | A S T E R | 2026-11-16
+  * @link: https://shezw.com | @author: shezw | @email: hello@shezw.com */
+ #include "serialize.h"
++#include "properties.h"
+ #include <math.h>
+ #include <stdio.h>
+ static bool put(Aster *a,HtmlBuffer *out,const char *s) { return html_buffer_append(a,out,s,strlen(s)); }
+@@ -201,15 +202,18 @@
+     return ASTER_OK;
+ }
+
+-/* style, weight, size, line-height, family, in shorthand order. */
+-AsterStatus css_serialize_font(Aster *owner,const HtmlBuffer parts[5],bool computed,HtmlBuffer *out)
+-{
+-    for (unsigned i=0;i<5;++i) {
++/* style, caps, weight, stretch, size, line-height, family. */
++AsterStatus css_serialize_font(Aster *owner,const HtmlBuffer *parts,bool computed,HtmlBuffer *out)
++{
++    const char *caps=html_string(&parts[1]);
++    if((strcmp(caps,"normal") && strcmp(caps,"small-caps")) ||
++       strchr(html_string(&parts[3]),'%'))return ASTER_OK;
++    for (unsigned i=0;i<CSS_FONT_COMPONENTS;++i) {
+         const char *value=html_string(&parts[i]);
+-        if ((i==0 || i==1 || i==3) && !strcmp(value,"normal")) continue;
+-        if (computed && i==1 && !strcmp(value,"400")) continue;
++        if ((i<4 || i==5) && !strcmp(value,"normal")) continue;
++        if (computed && i==2 && !strcmp(value,"400")) continue;
+         if (out->length) {
+-            const char *separator=i==3?" / ":" ";
++            const char *separator=i==5?" / ":" ";
+             if (!html_buffer_append(owner,out,separator,strlen(separator))) return ASTER_NOMEM;
+         }
+         if (!html_buffer_append(owner,out,value,parts[i].length)) return ASTER_NOMEM;
+--- a/src/css/serialize.h
++++ b/src/css/serialize.h
+@@ -10,6 +10,6 @@
+ AsterStatus css_serialize_family(Aster *,const CssSyntax *,CssRange,HtmlBuffer *);
+ AsterStatus css_serialize_tokens(Aster *,const CssSyntax *,CssRange,bool fold_names,bool preserve_number_type,HtmlBuffer *);
+ AsterStatus css_serialize_media_tokens(Aster *,const CssSyntax *,CssRange,HtmlBuffer *);
+-AsterStatus css_serialize_font(Aster *,const HtmlBuffer parts[5],bool computed,HtmlBuffer *);
++AsterStatus css_serialize_font(Aster *,const HtmlBuffer *,bool computed,HtmlBuffer *);
+ AsterStatus css_serialize_join(Aster *,const HtmlBuffer *,size_t,bool four_sides,HtmlBuffer *);
+ #endif
 --- a/src/css/sparse_style.c
 +++ b/src/css/sparse_style.c
 @@ -31,14 +31,25 @@
@@ -1440,10 +1617,13 @@
      if (status==ASTER_OK) *out=(CssFontMetrics){metrics.ex,metrics.ch,metrics.cap,metrics.ic,
          roundf(metrics.ascent)+roundf(metrics.descent)+roundf(metrics.line_height-metrics.ascent-metrics.descent)};
      return status;
-@@ -327,5 +375,6 @@
+@@ -326,6 +374,8 @@
+         .line_height=(float)style->used_line_height,.line_height_set=true,
          .direction=style->values[CSS_DIRECTION].keyword==1 ? ASTER_DIRECTION_RTL : ASTER_DIRECTION_LTR,
          .language=language,.fonts=fonts,.font_count=count,
-         .synthetic_bold=style->values[CSS_FONT_WEIGHT].data.number>=600};
+-        .synthetic_bold=style->values[CSS_FONT_WEIGHT].data.number>=600};
++        .synthetic_bold=style->values[CSS_FONT_WEIGHT].data.number>=600 &&
++                        !css_computed_value(style,CSS_FONT_SYNTHESIS_WEIGHT)->keyword};
 +    opentype(set,style,fonts,count,&out->ot);
      return ASTER_OK;
  }
