@@ -49,6 +49,21 @@ FT_Error xf_ft_render(FT_Face face, uint32_t id, int32_t size26, bool bold);
 
 /* Source slot and mask are borrowed until next use of the face. */
 bool xf_hb_raster(XF_HB *ctx, uint32_t id, XF_Glyph *bitmap);
+
+/* Owning file-based single-face live shaper. Reuses one HarfBuzz buffer.
+ * Masks returned by xf_live_glyph borrow the slot until the next call on live. */
+typedef struct XF_Live XF_Live;
+typedef struct {
+    size_t count;
+    int32_t advance;
+    bool rtl;
+} XF_LiveMetrics;
+
+XF_Live *xf_live_open(const char *path, uint32_t px);
+void xf_live_close(XF_Live *live);
+bool xf_live_shape(XF_Live *live, const char *utf8, size_t bytes,
+                   const char *language, XF_LiveMetrics *out);
+bool xf_live_glyph(XF_Live *live, size_t index, XF_Glyph *out);
 #ifdef __cplusplus
 }
 #endif

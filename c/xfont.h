@@ -33,6 +33,9 @@ typedef struct {
 bool xf_open(XF_Font *font, const void *bytes, size_t length);
 bool xf_lookup(const XF_Font *font, const char *text, size_t bytes, XF_Run *run);
 bool xf_glyph(const XF_Run *run, size_t index, XF_Glyph *glyph);
+/* Independent printable ASCII cells for clocks and counters. Ignore output on failure. */
+bool xf_cells(const XF_Font *font, const char *text, size_t bytes,
+              XF_Glyph *output, size_t capacity);
 
 #ifdef __cplusplus
 }
