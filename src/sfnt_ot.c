@@ -21,28 +21,32 @@ static XF_SfntStatus ensure_ot(XF_SfntFace *f) {
         f->ot_ready = true;
         return XF_SFNT_OK;
     }
-    uint8_t *gdef = NULL, *gsub = NULL, *gpos = NULL;
+    const uint8_t *gdef = NULL, *gsub = NULL, *gpos = NULL;
     uint32_t gdef_l = 0, gsub_l = 0, gpos_l = 0;
+    bool gdef_own = false, gsub_own = false, gpos_own = false;
 
-    XF_SfntStatus st = xf_load_table(f, XF_TAG('G','D','E','F'), &gdef, &gdef_l);
+    XF_SfntStatus st = xf_load_table_view(f, XF_TAG('G','D','E','F'), &gdef, &gdef_l, &gdef_own);
     if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) return st;
 
-    st = xf_load_table(f, XF_TAG('G','S','U','B'), &gsub, &gsub_l);
+    st = xf_load_table_view(f, XF_TAG('G','S','U','B'), &gsub, &gsub_l, &gsub_own);
     if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) {
-        xf_face_free(f, gdef);
+        if (gdef_own) xf_face_free(f, (void *)gdef);
         return st;
     }
 
-    st = xf_load_table(f, XF_TAG('G','P','O','S'), &gpos, &gpos_l);
+    st = xf_load_table_view(f, XF_TAG('G','P','O','S'), &gpos, &gpos_l, &gpos_own);
     if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) {
-        xf_face_free(f, gsub);
-        xf_face_free(f, gdef);
+        if (gsub_own) xf_face_free(f, (void *)gsub);
+        if (gdef_own) xf_face_free(f, (void *)gdef);
         return st;
     }
 
     f->gdef_data = gdef; f->gdef_len = gdef_l;
     f->gsub_data = gsub; f->gsub_len = gsub_l;
     f->gpos_data = gpos; f->gpos_len = gpos_l;
+    if (gdef_own) f->owned_tables |= XF_TBL_OWN_GDEF;
+    if (gsub_own) f->owned_tables |= XF_TBL_OWN_GSUB;
+    if (gpos_own) f->owned_tables |= XF_TBL_OWN_GPOS;
     f->ot_ready = true;
     return XF_SFNT_OK;
 }
@@ -254,8 +258,16 @@ typedef struct {
     size_t len;
     size_t cap;
     uint8_t next_lig_id;
+    bool on_stack;
     bool oom;
 } XF_OtBuf;
+
+static inline void ot_buf_free(XF_OtBuf *b) {
+    if (!b->on_stack && b->items) {
+        xf_face_free(b->face, b->items);
+        b->items = NULL;
+    }
+}
 
 static uint16_t classify_glyph(const XF_SfntFace *f, uint32_t gid, uint32_t cp) {
     uint16_t gc = gdef_glyph_class(f, gid);
@@ -270,10 +282,18 @@ static bool ot_buf_reserve(XF_OtBuf *b, size_t need) {
     size_t next = b->cap ? b->cap * 2u : 32u;
     while (next < need) next *= 2u;
     if (next > OT_MAX_BUFFER) next = OT_MAX_BUFFER;
-    XF_OtGlyph *grown = xf_face_realloc(b->face, b->items,
-                                        b->cap * sizeof(XF_OtGlyph),
-                                        next * sizeof(XF_OtGlyph));
-    if (!grown) { b->oom = true; return false; }
+    XF_OtGlyph *grown;
+    if (b->on_stack) {
+        grown = xf_face_alloc(b->face, next * sizeof(XF_OtGlyph));
+        if (!grown) { b->oom = true; return false; }
+        if (b->len > 0u) memcpy(grown, b->items, b->len * sizeof(XF_OtGlyph));
+        b->on_stack = false;
+    } else {
+        grown = xf_face_realloc(b->face, b->items,
+                                b->cap * sizeof(XF_OtGlyph),
+                                next * sizeof(XF_OtGlyph));
+        if (!grown) { b->oom = true; return false; }
+    }
     b->items = grown;
     b->cap = next;
     return true;
@@ -320,10 +340,176 @@ typedef struct {
 } XF_FeatReq;
 
 typedef struct {
+    uint64_t m0, m1, m2;
+} XF_GlyphDigest;
+
+typedef struct {
     uint16_t lookup_idx;
     uint32_t mask;
     uint32_t param;
+    XF_GlyphDigest digest;
 } XF_PlannedLookup;
+
+enum {
+    OT_STAGE_STD_LIGA = 1,
+    OT_STAGE_STD_NOLIGA,
+    OT_STAGE_ARAB_1,
+    OT_STAGE_ARAB_2,
+    OT_STAGE_ARAB_3_LIGA,
+    OT_STAGE_ARAB_3_NOLIGA,
+    OT_STAGE_DEVA_1,
+    OT_STAGE_DEVA_REPH,
+    OT_STAGE_DEVA_2,
+    OT_STAGE_DEVA_3,
+    OT_STAGE_GPOS_KERN,
+    OT_STAGE_GPOS_NOKERN,
+    OT_PLAN_CACHE_SLOTS = 8
+};
+
+typedef struct {
+    bool valid;
+    bool is_gpos;
+    bool has_kern;
+    uint8_t stage_id;
+    uint32_t script_tag;
+    uint32_t lang_tag;
+    uint32_t lru;
+    uint16_t count;
+    XF_PlannedLookup *lookups;
+} XF_OtPlanSlot;
+
+struct XF_OtCache {
+    uint32_t tick;
+    XF_OtPlanSlot slots[OT_PLAN_CACHE_SLOTS];
+};
+
+void xf_ot_cache_free(XF_SfntFace *f) {
+    if (!f || !f->ot_cache) return;
+    for (int i = 0; i < OT_PLAN_CACHE_SLOTS; ++i) {
+        xf_face_free(f, f->ot_cache->slots[i].lookups);
+    }
+    xf_face_free(f, f->ot_cache);
+    f->ot_cache = NULL;
+}
+
+static inline void digest_add_gid(XF_GlyphDigest *d, uint32_t gid) {
+    d->m0 |= UINT64_C(1) << (gid & 63u);
+    d->m1 |= UINT64_C(1) << ((gid >> 6) & 63u);
+    d->m2 |= UINT64_C(1) << ((gid >> 10) & 63u);
+}
+
+static void digest_add_shift_range(uint64_t *m, uint32_t s, uint32_t e, unsigned shift) {
+    uint32_t a = s >> shift, b = e >> shift;
+    if (b - a >= 64u) { *m = ~UINT64_C(0); return; }
+    for (uint32_t v = a; v <= b; ++v) *m |= UINT64_C(1) << (v & 63u);
+}
+
+static inline void digest_add_range(XF_GlyphDigest *d, uint32_t s, uint32_t e) {
+    if (e < s) return;
+    digest_add_shift_range(&d->m0, s, e, 0u);
+    digest_add_shift_range(&d->m1, s, e, 6u);
+    digest_add_shift_range(&d->m2, s, e, 10u);
+}
+
+static bool digest_add_coverage(XF_GlyphDigest *d, const uint8_t *tbl, uint32_t tbl_len,
+                                uint32_t cov_off) {
+    if (cov_off + 4u > tbl_len) return false;
+    const uint8_t *p = tbl + cov_off;
+    uint32_t rem = tbl_len - cov_off;
+    uint16_t fmt = read16(p);
+    if (fmt == 1u) {
+        uint16_t cnt = read16(p + 2);
+        if (4u + (uint32_t)cnt * 2u > rem) return false;
+        for (uint16_t i = 0; i < cnt; ++i) {
+            digest_add_gid(d, read16(p + 4u + (size_t)i * 2u));
+        }
+        return true;
+    }
+    if (fmt == 2u) {
+        uint16_t rcnt = read16(p + 2);
+        if (4u + (uint32_t)rcnt * 6u > rem) return false;
+        for (uint16_t i = 0; i < rcnt; ++i) {
+            const uint8_t *r = p + 4u + (size_t)i * 6u;
+            digest_add_range(d, read16(r), read16(r + 2));
+        }
+        return true;
+    }
+    return false;
+}
+
+static XF_GlyphDigest digest_for_lookup(const uint8_t *tbl, uint32_t tbl_len,
+                                        uint16_t lookup_idx, bool is_gpos) {
+    XF_GlyphDigest all = { ~UINT64_C(0), ~UINT64_C(0), ~UINT64_C(0) };
+    XF_GlyphDigest d = { 0u, 0u, 0u };
+    if (!tbl || tbl_len < 10u) return all;
+    uint16_t l_list_off = read16(tbl + 8);
+    uint16_t total_l = read16(tbl + l_list_off);
+    if (lookup_idx >= total_l || (uint32_t)l_list_off + 2u + (uint32_t)total_l * 2u > tbl_len) {
+        return d;
+    }
+    uint32_t loff = (uint32_t)l_list_off + read16(tbl + l_list_off + 2u + (size_t)lookup_idx * 2u);
+    if (loff + 6u > tbl_len) return d;
+    uint16_t ltype = read16(tbl + loff);
+    uint16_t scnt  = read16(tbl + loff + 4u);
+    if (loff + 6u + (uint32_t)scnt * 2u > tbl_len) return all;
+
+    for (uint16_t s = 0; s < scnt; ++s) {
+        uint32_t sub_off = loff + read16(tbl + loff + 6u + (size_t)s * 2u);
+        uint16_t etype = ltype;
+        if ((!is_gpos && etype == 7u) || (is_gpos && etype == 9u)) {
+            if (sub_off + 8u > tbl_len || read16(tbl + sub_off) != 1u) return all;
+            etype = read16(tbl + sub_off + 2u);
+            sub_off += read32(tbl + sub_off + 4u);
+        }
+        if (sub_off + 6u > tbl_len) return all;
+        const uint8_t *p = tbl + sub_off;
+        uint32_t rem = tbl_len - sub_off;
+        uint16_t fmt = read16(p);
+        uint32_t cov_off = 0u;
+        bool ok = false;
+        if ((!is_gpos && (etype == 1u || etype == 2u || etype == 3u || etype == 4u || etype == 8u)) ||
+            (is_gpos && (etype >= 1u && etype <= 6u))) {
+            cov_off = sub_off + read16(p + 2u);
+            ok = true;
+        } else if ((!is_gpos && etype == 5u) || (is_gpos && etype == 7u)) {
+            if (fmt == 1u || fmt == 2u) {
+                cov_off = sub_off + read16(p + 2u);
+                ok = true;
+            } else if (fmt == 3u && rem >= 8u && read16(p + 2u) >= 1u) {
+                cov_off = sub_off + read16(p + 6u);
+                ok = true;
+            }
+        } else if ((!is_gpos && etype == 6u) || (is_gpos && etype == 8u)) {
+            if (fmt == 1u || fmt == 2u) {
+                cov_off = sub_off + read16(p + 2u);
+                ok = true;
+            } else if (fmt == 3u) {
+                uint16_t bcnt = read16(p + 2u);
+                uint32_t ipos = 4u + (uint32_t)bcnt * 2u;
+                if (ipos + 4u <= rem && read16(p + ipos) >= 1u) {
+                    cov_off = sub_off + read16(p + ipos + 2u);
+                    ok = true;
+                }
+            }
+        }
+        if (!ok || !digest_add_coverage(&d, tbl, tbl_len, cov_off)) return all;
+    }
+    return d;
+}
+
+static inline XF_GlyphDigest digest_for_buffer(const XF_OtBuf *b) {
+    XF_GlyphDigest d = { 0u, 0u, 0u };
+    for (size_t i = 0; i < b->len; ++i) {
+        digest_add_gid(&d, b->items[i].gid);
+    }
+    return d;
+}
+
+static inline bool digest_may_have(XF_GlyphDigest buf_d, XF_GlyphDigest lk_d) {
+    return ((buf_d.m0 & lk_d.m0) != 0u) &&
+           ((buf_d.m1 & lk_d.m1) != 0u) &&
+           ((buf_d.m2 & lk_d.m2) != 0u);
+}
 
 static uint32_t norm_script_tag(uint32_t tag) {
     uint8_t c0 = (uint8_t)(tag >> 24), c1 = (uint8_t)((tag >> 16) & 0xFFu);
@@ -382,7 +568,9 @@ static uint32_t lang_to_ot_tag(const char *lang) {
 static size_t collect_lookups(const uint8_t *tbl, uint32_t tbl_len,
                               uint32_t script_tag, uint32_t lang_tag,
                               const XF_FeatReq *reqs, size_t req_cnt,
-                              XF_PlannedLookup *out_plan, size_t max_plan) {
+                              XF_PlannedLookup *out_plan, size_t max_plan,
+                              bool *out_has_kern) {
+    if (out_has_kern) *out_has_kern = false;
     if (!tbl || tbl_len < 10u || !req_cnt) return 0u;
     if (read16(tbl) != 1u) return 0u;
     uint16_t s_list_off = read16(tbl + 4);
@@ -461,6 +649,7 @@ static size_t collect_lookups(const uint8_t *tbl, uint32_t tbl_len,
 
         uint16_t lcnt = read16(tbl + foff + 2u);
         if (foff + 4u + (uint32_t)lcnt * 2u > tbl_len) continue;
+        if (out_has_kern && ftag == XF_TAG('k','e','r','n') && lcnt > 0u) *out_has_kern = true;
         for (uint16_t k = 0; k < lcnt; ++k) {
             uint16_t lidx = read16(tbl + foff + 4u + (size_t)k * 2u);
             if (lidx >= total_lookups) continue;
@@ -480,13 +669,77 @@ static size_t collect_lookups(const uint8_t *tbl, uint32_t tbl_len,
                     --ins;
                 }
                 out_plan[ins] = (XF_PlannedLookup){
-                    .lookup_idx = lidx, .mask = matched_mask, .param = matched_param
+                    .lookup_idx = lidx, .mask = matched_mask, .param = matched_param,
+                    .digest = { ~UINT64_C(0), ~UINT64_C(0), ~UINT64_C(0) }
                 };
                 ++plan_cnt;
             }
         }
     }
     return plan_cnt;
+}
+
+static XF_OtPlanSlot *ot_get_cached_plan(XF_SfntFace *f, bool is_gpos, uint8_t stage_id,
+                                         uint32_t script_tag, uint32_t lang_tag,
+                                         const XF_FeatReq *reqs, size_t req_cnt,
+                                         bool *out_oom) {
+    *out_oom = false;
+    if (!f->ot_cache) {
+        f->ot_cache = xf_face_alloc(f, sizeof(XF_OtCache));
+        if (!f->ot_cache) { *out_oom = true; return NULL; }
+        memset(f->ot_cache, 0, sizeof(XF_OtCache));
+    }
+    XF_OtCache *cache = f->ot_cache;
+    uint32_t tick = ++cache->tick;
+
+    int victim = 0;
+    uint32_t oldest = UINT32_MAX;
+    for (int i = 0; i < OT_PLAN_CACHE_SLOTS; ++i) {
+        XF_OtPlanSlot *s = &cache->slots[i];
+        if (s->valid && s->is_gpos == is_gpos && s->stage_id == stage_id &&
+            s->script_tag == script_tag && s->lang_tag == lang_tag) {
+            s->lru = tick;
+            return s;
+        }
+        if (!s->valid) {
+            victim = i;
+            oldest = 0u;
+        } else if (s->lru < oldest) {
+            oldest = s->lru;
+            victim = i;
+        }
+    }
+
+    const uint8_t *tbl = is_gpos ? f->gpos_data : f->gsub_data;
+    uint32_t tbl_len = is_gpos ? f->gpos_len : f->gsub_len;
+    XF_PlannedLookup tmp[128];
+    bool has_kern = false;
+    size_t n = collect_lookups(tbl, tbl_len, script_tag, lang_tag, reqs, req_cnt, tmp, 128u, &has_kern);
+    for (size_t i = 0; i < n; ++i) {
+        tmp[i].digest = digest_for_lookup(tbl, tbl_len, tmp[i].lookup_idx, is_gpos);
+    }
+
+    XF_PlannedLookup *copy = NULL;
+    if (n > 0u) {
+        copy = xf_face_alloc(f, n * sizeof(XF_PlannedLookup));
+        if (!copy) { *out_oom = true; return NULL; }
+        memcpy(copy, tmp, n * sizeof(XF_PlannedLookup));
+    }
+
+    XF_OtPlanSlot *slot = &cache->slots[victim];
+    xf_face_free(f, slot->lookups);
+    *slot = (XF_OtPlanSlot){
+        .valid = true,
+        .is_gpos = is_gpos,
+        .has_kern = has_kern,
+        .stage_id = stage_id,
+        .script_tag = script_tag,
+        .lang_tag = lang_tag,
+        .lru = tick,
+        .count = (uint16_t)n,
+        .lookups = copy
+    };
+    return slot;
 }
 
 /* --- Context & Chaining Context Matcher (Shared by GSUB 5/6 and GPOS 7/8) --- */
@@ -1012,21 +1265,21 @@ static bool gsub_apply_at(XF_OtBuf *b, uint16_t lookup_idx, int *inout_idx,
     return false;
 }
 
-static void gsub_run_lookup(XF_OtBuf *b, uint16_t lookup_idx, uint32_t req_mask, uint32_t param) {
+static bool gsub_run_lookup(XF_OtBuf *b, uint16_t lookup_idx, uint32_t req_mask, uint32_t param) {
     const XF_SfntFace *f = b->face;
     const uint8_t *tbl = f->gsub_data;
     uint32_t tbl_len = f->gsub_len;
-    if (!tbl || tbl_len < 10u || b->len == 0u) return;
+    if (!tbl || tbl_len < 10u || b->len == 0u) return false;
     uint16_t l_list_off = read16(tbl + 8);
     uint16_t total_l = read16(tbl + l_list_off);
-    if (lookup_idx >= total_l || (uint32_t)l_list_off + 2u + (uint32_t)total_l * 2u > tbl_len) return;
+    if (lookup_idx >= total_l || (uint32_t)l_list_off + 2u + (uint32_t)total_l * 2u > tbl_len) return false;
     uint32_t loff = (uint32_t)l_list_off + read16(tbl + l_list_off + 2u + (size_t)lookup_idx * 2u);
-    if (loff + 6u > tbl_len) return;
+    if (loff + 6u > tbl_len) return false;
     uint16_t ltype = read16(tbl + loff);
     uint16_t lflag = read16(tbl + loff + 2u);
     uint16_t scnt  = read16(tbl + loff + 4u);
     uint32_t mset_pos = loff + 6u + (uint32_t)scnt * 2u;
-    if (mset_pos + ((lflag & OT_LOOKUP_MARK_FILTER_SET) ? 2u : 0u) > tbl_len) return;
+    if (mset_pos + ((lflag & OT_LOOKUP_MARK_FILTER_SET) ? 2u : 0u) > tbl_len) return false;
     uint16_t mset = (lflag & OT_LOOKUP_MARK_FILTER_SET) ? read16(tbl + mset_pos) : 0u;
 
     /* Check if this is ReverseChainSingleSubst (Type 8, possibly wrapped in Extension Type 7). */
@@ -1036,6 +1289,7 @@ static void gsub_run_lookup(XF_OtBuf *b, uint16_t lookup_idx, uint32_t req_mask,
         if (s0 + 8u <= tbl_len && read16(tbl + s0 + 2u) == 8u) is_rev = true;
     }
 
+    bool changed = false;
     if (is_rev) {
         for (int i = (int)b->len - 1; i >= 0; --i) {
             if (ot_skip_glyph(f, &b->items[i], lflag, mset, req_mask)) continue;
@@ -1082,33 +1336,56 @@ static void gsub_run_lookup(XF_OtBuf *b, uint16_t lookup_idx, uint32_t req_mask,
                     if (ng < f->info.num_glyphs) {
                         b->items[i].gid = ng;
                         b->items[i].gclass = classify_glyph(f, ng, 0u);
+                        changed = true;
                     }
                     break;
                 }
             }
         }
-        return;
+        return changed;
     }
 
     int i = 0;
     while (i < (int)b->len && !b->oom) {
         int next = i;
         if (gsub_apply_at(b, lookup_idx, &next, req_mask, param, 0)) {
+            changed = true;
             i = (next > i) ? next : (i + 1);
         } else {
             ++i;
         }
     }
+    return changed;
 }
 
-static void gsub_run_stage(XF_OtBuf *b, uint32_t script_tag, uint32_t lang_tag,
+static void gsub_run_plan(XF_OtBuf *b, const XF_PlannedLookup *plan, size_t n, bool has_digests) {
+    if (!n || b->len == 0u) return;
+    XF_GlyphDigest buf_d = has_digests ? digest_for_buffer(b) : (XF_GlyphDigest){0, 0, 0};
+    for (size_t i = 0; i < n && !b->oom; ++i) {
+        if (has_digests && !digest_may_have(buf_d, plan[i].digest)) continue;
+        if (gsub_run_lookup(b, plan[i].lookup_idx, plan[i].mask, plan[i].param) && has_digests) {
+            buf_d = digest_for_buffer(b);
+        }
+    }
+}
+
+static void gsub_run_stage(XF_OtBuf *b, uint8_t stage_id, uint32_t script_tag, uint32_t lang_tag,
                            const XF_FeatReq *reqs, size_t req_cnt) {
+    if (!b->face->gsub_data || b->face->gsub_len < 10u || b->len == 0u) return;
+    if (stage_id != 0u) {
+        bool oom = false;
+        XF_OtPlanSlot *slot = ot_get_cached_plan(b->face, false, stage_id, script_tag, lang_tag,
+                                                 reqs, req_cnt, &oom);
+        if (oom) { b->oom = true; return; }
+        if (slot) {
+            gsub_run_plan(b, slot->lookups, slot->count, true);
+            return;
+        }
+    }
     XF_PlannedLookup plan[128];
     size_t n = collect_lookups(b->face->gsub_data, b->face->gsub_len, script_tag, lang_tag,
-                               reqs, req_cnt, plan, 128u);
-    for (size_t i = 0; i < n && !b->oom; ++i) {
-        gsub_run_lookup(b, plan[i].lookup_idx, plan[i].mask, plan[i].param);
-    }
+                               reqs, req_cnt, plan, 128u, NULL);
+    gsub_run_plan(b, plan, n, false);
 }
 
 /* --- GPOS Engine --- */
@@ -1498,13 +1775,11 @@ static bool gpos_apply_at(XF_OtBuf *b, uint16_t lookup_idx, int *inout_idx,
     return false;
 }
 
-static size_t gpos_run_stage(XF_OtBuf *b, uint32_t script_tag, uint32_t lang_tag,
-                             const XF_FeatReq *reqs, size_t req_cnt) {
-    if (!b->face->gpos_data || b->face->gpos_len < 10u || b->len == 0u) return 0u;
-    XF_PlannedLookup plan[128];
-    size_t n = collect_lookups(b->face->gpos_data, b->face->gpos_len, script_tag, lang_tag,
-                               reqs, req_cnt, plan, 128u);
+static void gpos_run_plan(XF_OtBuf *b, const XF_PlannedLookup *plan, size_t n, bool has_digests) {
+    if (!n || b->len == 0u) return;
+    XF_GlyphDigest buf_d = has_digests ? digest_for_buffer(b) : (XF_GlyphDigest){0, 0, 0};
     for (size_t p = 0; p < n; ++p) {
+        if (has_digests && !digest_may_have(buf_d, plan[p].digest)) continue;
         int i = 0;
         while (i < (int)b->len) {
             int next = i;
@@ -1515,6 +1790,27 @@ static size_t gpos_run_stage(XF_OtBuf *b, uint32_t script_tag, uint32_t lang_tag
             }
         }
     }
+}
+
+static size_t gpos_run_stage(XF_OtBuf *b, uint8_t stage_id, uint32_t script_tag, uint32_t lang_tag,
+                             const XF_FeatReq *reqs, size_t req_cnt, bool *out_has_kern) {
+    if (out_has_kern) *out_has_kern = false;
+    if (!b->face->gpos_data || b->face->gpos_len < 10u || b->len == 0u) return 0u;
+    if (stage_id != 0u) {
+        bool oom = false;
+        XF_OtPlanSlot *slot = ot_get_cached_plan(b->face, true, stage_id, script_tag, lang_tag,
+                                                 reqs, req_cnt, &oom);
+        if (oom) { b->oom = true; return 0u; }
+        if (slot) {
+            if (out_has_kern) *out_has_kern = slot->has_kern;
+            gpos_run_plan(b, slot->lookups, slot->count, true);
+            return slot->count;
+        }
+    }
+    XF_PlannedLookup plan[128];
+    size_t n = collect_lookups(b->face->gpos_data, b->face->gpos_len, script_tag, lang_tag,
+                               reqs, req_cnt, plan, 128u, out_has_kern);
+    gpos_run_plan(b, plan, n, false);
     return n;
 }
 
@@ -1650,11 +1946,11 @@ static void shape_indic_devanagari(XF_OtBuf *b, uint32_t script_tag, uint32_t la
         { XF_TAG('n','u','k','t'), MASK_GLOBAL, 0 },
         { XF_TAG('a','k','h','n'), MASK_GLOBAL, 0 },
     };
-    gsub_run_stage(b, script_tag, lang_tag, stage1, sizeof(stage1) / sizeof(stage1[0]));
+    gsub_run_stage(b, OT_STAGE_DEVA_1, script_tag, lang_tag, stage1, sizeof(stage1) / sizeof(stage1[0]));
     if (b->oom) return;
 
     const XF_FeatReq stage_reph[] = { { XF_TAG('r','p','h','f'), MASK_RPHF, 0 } };
-    gsub_run_stage(b, script_tag, lang_tag, stage_reph, 1u);
+    gsub_run_stage(b, OT_STAGE_DEVA_REPH, script_tag, lang_tag, stage_reph, 1u);
     if (b->oom) return;
 
     const XF_FeatReq stage2[] = {
@@ -1666,7 +1962,7 @@ static void shape_indic_devanagari(XF_OtBuf *b, uint32_t script_tag, uint32_t la
         { XF_TAG('v','a','t','u'), MASK_GLOBAL, 0 },
         { XF_TAG('c','j','c','t'), MASK_GLOBAL, 0 },
     };
-    gsub_run_stage(b, script_tag, lang_tag, stage2, sizeof(stage2) / sizeof(stage2[0]));
+    gsub_run_stage(b, OT_STAGE_DEVA_2, script_tag, lang_tag, stage2, sizeof(stage2) / sizeof(stage2[0]));
     if (b->oom) return;
 
     /* Reorder within each syllable cluster:
@@ -1719,7 +2015,7 @@ static void shape_indic_devanagari(XF_OtBuf *b, uint32_t script_tag, uint32_t la
         { XF_TAG('c','a','l','t'), MASK_GLOBAL, 0 },
         { XF_TAG('l','i','g','a'), MASK_GLOBAL, 0 },
     };
-    gsub_run_stage(b, script_tag, lang_tag, stage3, sizeof(stage3) / sizeof(stage3[0]));
+    gsub_run_stage(b, OT_STAGE_DEVA_3, script_tag, lang_tag, stage3, sizeof(stage3) / sizeof(stage3[0]));
 }
 
 XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
@@ -1745,8 +2041,17 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
     st = xf_sfnt_glyph_index(face, 0x0020u, 0u, &space_gid);
     if (st != XF_SFNT_OK) return st;
 
-    XF_OtBuf buf = { .face = face };
-    if (!ot_buf_reserve(&buf, item_len < 16u ? 16u : item_len)) {
+    XF_OtGlyph stack_items[64];
+    XF_OtBuf buf = {
+        .face = face,
+        .items = stack_items,
+        .len = 0u,
+        .cap = 64u,
+        .next_lig_id = 0u,
+        .on_stack = true,
+        .oom = false
+    };
+    if (item_len > 64u && !ot_buf_reserve(&buf, item_len)) {
         return XF_SFNT_ERR_NOMEM;
     }
 
@@ -1754,6 +2059,8 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
     bool is_arab = is_arabic_joining_script(s_low);
     bool is_deva = (s_low == XF_TAG('d','e','v','a'));
     uint32_t lang_tag = lang_to_ot_tag(lang);
+    bool any_non_ascii = false;
+    bool any_mark = false;
 
     /* 1. Build initial buffer from text[item_offset .. item_offset + item_len),
      * handling UVS selectors, Arabic context joining masks, and BiDi mirroring. */
@@ -1762,20 +2069,44 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
         uint32_t cp = text[pos];
         uint32_t cluster = (uint32_t)pos;
 
+        if (cp >= 0x20u && cp <= 0x7Eu && !rtl && !is_arab &&
+            !(k + 1u < item_len && text[pos + 1u] >= 0xFE00u && is_variation_selector(text[pos + 1u]))) {
+            uint32_t gid = 0u;
+            st = xf_sfnt_glyph_index(face, cp, 0u, &gid);
+            if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
+            uint16_t gc = gdef_glyph_class(face, gid);
+            if (gc == 0u) gc = 1u;
+            if (gc == 3u) any_mark = true;
+            buf.items[buf.len++] = (XF_OtGlyph){
+                .cp = cp,
+                .gid = gid,
+                .cluster = cluster,
+                .mask = MASK_GLOBAL,
+                .gclass = gc,
+                .attach_to = -1
+            };
+            continue;
+        }
+
+        if (cp >= 0x80u || cp < 0x20u) any_non_ascii = true;
+
         if (k + 1u < item_len && is_variation_selector(text[pos + 1u])) {
             uint32_t vs = text[pos + 1u];
+            any_non_ascii = true;
             uint32_t uvs_gid = 0u;
             st = xf_sfnt_glyph_index(face, rtl ? xf_unicode_mirror(cp) : cp, vs, &uvs_gid);
-            if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
+            if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
             if (!uvs_gid) {
                 st = xf_sfnt_glyph_index(face, rtl ? xf_unicode_mirror(cp) : cp, 0u, &uvs_gid);
-                if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
+                if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
             }
             uint32_t jmask = is_arab ? arabic_join_mask_at(text, context_len, pos) : 0u;
+            uint16_t gc = classify_glyph(face, uvs_gid, cp);
+            if (gc == 3u) any_mark = true;
             buf.items[buf.len++] = (XF_OtGlyph){
                 .cp = cp, .gid = uvs_gid, .cluster = cluster,
                 .mask = MASK_GLOBAL | jmask,
-                .gclass = classify_glyph(face, uvs_gid, cp),
+                .gclass = gc,
                 .attach_to = -1
             };
             ++k; /* Consume variation selector into base cluster! */
@@ -1786,94 +2117,96 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
         bool ign = xf_unicode_is_format_cf(cp) || is_variation_selector(cp);
         uint32_t gid = 0u;
         st = xf_sfnt_glyph_index(face, mapped_cp, 0u, &gid);
-        if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
+        if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
 
         uint32_t jmask = is_arab ? arabic_join_mask_at(text, context_len, pos) : 0u;
+        uint16_t gc = classify_glyph(face, gid, mapped_cp);
+        if (gc == 3u) any_mark = true;
         buf.items[buf.len++] = (XF_OtGlyph){
             .cp = mapped_cp,
             .gid = gid,
             .cluster = cluster,
             .mask = MASK_GLOBAL | jmask,
-            .gclass = classify_glyph(face, gid, mapped_cp),
+            .gclass = gc,
             .is_ignorable = ign,
             .attach_to = -1
         };
     }
 
     /* 2. Canonical combining mark ordering (by ccc) + canonical NFC composition
-     * when composed scalar exists in face's cmap! */
-    for (size_t i = 0; i < buf.len; ) {
-        if (xf_unicode_ccc(buf.items[i].cp) != 0u) { ++i; continue; }
-        size_t j = i + 1u;
-        while (j < buf.len && xf_unicode_ccc(buf.items[j].cp) != 0u) {
-            /* Merge mark's cluster into starter cluster (monotone graphemes). */
-            buf.items[j].cluster = buf.items[i].cluster;
-            ++j;
-        }
-        /* Insertion-sort combining marks [i+1 .. j) stably by ccc. */
-        for (size_t a = i + 2u; a < j; ++a) {
-            XF_OtGlyph key = buf.items[a];
-            uint8_t kccc = xf_unicode_ccc(key.cp);
-            size_t b = a;
-            while (b > i + 1u && xf_unicode_ccc(buf.items[b - 1u].cp) > kccc) {
-                buf.items[b] = buf.items[b - 1u];
-                --b;
+     * when composed scalar exists in face's cmap! Skip for pure printable ASCII. */
+    if (any_non_ascii) {
+        for (size_t i = 0; i < buf.len; ) {
+            if (xf_unicode_ccc(buf.items[i].cp) != 0u) { ++i; continue; }
+            size_t j = i + 1u;
+            while (j < buf.len && xf_unicode_ccc(buf.items[j].cp) != 0u) {
+                buf.items[j].cluster = buf.items[i].cluster;
+                ++j;
             }
-            buf.items[b] = key;
-        }
-        /* Try NFC starter composition with unblocked combining marks. */
-        int last_ccc = -1;
-        for (size_t m = i + 1u; m < j; ) {
-            uint8_t mccc = xf_unicode_ccc(buf.items[m].cp);
-            uint32_t composed = 0u;
-            if ((last_ccc < 0 || last_ccc < (int)mccc) &&
-                xf_unicode_compose(buf.items[i].cp, buf.items[m].cp, &composed)) {
+            for (size_t a = i + 2u; a < j; ++a) {
+                XF_OtGlyph key = buf.items[a];
+                uint8_t kccc = xf_unicode_ccc(key.cp);
+                size_t b = a;
+                while (b > i + 1u && xf_unicode_ccc(buf.items[b - 1u].cp) > kccc) {
+                    buf.items[b] = buf.items[b - 1u];
+                    --b;
+                }
+                buf.items[b] = key;
+            }
+            int last_ccc = -1;
+            for (size_t m = i + 1u; m < j; ) {
+                uint8_t mccc = xf_unicode_ccc(buf.items[m].cp);
+                uint32_t composed = 0u;
+                if ((last_ccc < 0 || last_ccc < (int)mccc) &&
+                    xf_unicode_compose(buf.items[i].cp, buf.items[m].cp, &composed)) {
+                    uint32_t cgid = 0u;
+                    st = xf_sfnt_glyph_index(face, composed, 0u, &cgid);
+                    if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
+                    if (cgid != 0u) {
+                        buf.items[i].cp = composed;
+                        buf.items[i].gid = cgid;
+                        buf.items[i].gclass = classify_glyph(face, cgid, composed);
+                        buf.items[i].is_ignorable = false;
+                        if (m + 1u < buf.len) {
+                            memmove(&buf.items[m], &buf.items[m + 1u],
+                                    (buf.len - (m + 1u)) * sizeof(XF_OtGlyph));
+                        }
+                        --buf.len;
+                        --j;
+                        continue;
+                    }
+                }
+                last_ccc = (int)mccc;
+                ++m;
+            }
+            while (i + 1u < buf.len && xf_unicode_ccc(buf.items[i + 1u].cp) == 0u) {
+                uint32_t composed = 0u;
+                if (!xf_unicode_compose(buf.items[i].cp, buf.items[i + 1u].cp, &composed)) break;
                 uint32_t cgid = 0u;
                 st = xf_sfnt_glyph_index(face, composed, 0u, &cgid);
-                if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
-                if (cgid != 0u) {
-                    buf.items[i].cp = composed;
-                    buf.items[i].gid = cgid;
-                    buf.items[i].gclass = classify_glyph(face, cgid, composed);
-                    buf.items[i].is_ignorable = false;
-                    if (m + 1u < buf.len) {
-                        memmove(&buf.items[m], &buf.items[m + 1u],
-                                (buf.len - (m + 1u)) * sizeof(XF_OtGlyph));
-                    }
-                    --buf.len;
-                    --j;
-                    continue;
+                if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
+                if (!cgid) break;
+                buf.items[i].cp = composed;
+                buf.items[i].gid = cgid;
+                buf.items[i].gclass = classify_glyph(face, cgid, composed);
+                if (i + 2u < buf.len) {
+                    memmove(&buf.items[i + 1u], &buf.items[i + 2u],
+                            (buf.len - (i + 2u)) * sizeof(XF_OtGlyph));
                 }
+                --buf.len;
+                if (j > i + 1u) --j;
             }
-            last_ccc = (int)mccc;
-            ++m;
+            i = (j > i + 1u) ? j : (i + 1u);
         }
-        /* Also try 2-starter composition such as Hangul L+V(+T). */
-        while (i + 1u < buf.len && xf_unicode_ccc(buf.items[i + 1u].cp) == 0u) {
-            uint32_t composed = 0u;
-            if (!xf_unicode_compose(buf.items[i].cp, buf.items[i + 1u].cp, &composed)) break;
-            uint32_t cgid = 0u;
-            st = xf_sfnt_glyph_index(face, composed, 0u, &cgid);
-            if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
-            if (!cgid) break;
-            buf.items[i].cp = composed;
-            buf.items[i].gid = cgid;
-            buf.items[i].gclass = classify_glyph(face, cgid, composed);
-            if (i + 2u < buf.len) {
-                memmove(&buf.items[i + 1u], &buf.items[i + 2u],
-                        (buf.len - (i + 2u)) * sizeof(XF_OtGlyph));
-            }
-            --buf.len;
-            if (j > i + 1u) --j;
-        }
-        i = (j > i + 1u) ? j : (i + 1u);
     }
 
     /* Merge any remaining non-zero-ccc or GDEF marks into their preceding starter's cluster. */
-    for (size_t i = 1u; i < buf.len; ++i) {
-        if (buf.items[i].gclass == 3u || xf_unicode_is_mark(buf.items[i].cp) ||
-            buf.items[i].cluster < buf.items[i - 1u].cluster) {
-            buf.items[i].cluster = buf.items[i - 1u].cluster;
+    if (any_non_ascii || any_mark) {
+        for (size_t i = 1u; i < buf.len; ++i) {
+            if (buf.items[i].gclass == 3u || xf_unicode_is_mark(buf.items[i].cp) ||
+                buf.items[i].cluster < buf.items[i - 1u].cluster) {
+                buf.items[i].cluster = buf.items[i - 1u].cluster;
+            }
         }
     }
 
@@ -1910,7 +2243,7 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
                 { XF_TAG('l','o','c','l'), MASK_GLOBAL, 0 },
                 { XF_TAG('c','c','m','p'), MASK_GLOBAL, 0 },
             };
-            gsub_run_stage(&buf, script_tag, lang_tag, s1, 2u);
+            gsub_run_stage(&buf, OT_STAGE_ARAB_1, script_tag, lang_tag, s1, 2u);
             const XF_FeatReq s2[] = {
                 { XF_TAG('i','s','o','l'), MASK_ISOL, 0 },
                 { XF_TAG('f','i','n','a'), MASK_FINA, 0 },
@@ -1920,7 +2253,7 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
                 { XF_TAG('m','e','d','2'), MASK_MEDI, 0 },
                 { XF_TAG('i','n','i','t'), MASK_INIT, 0 },
             };
-            gsub_run_stage(&buf, script_tag, lang_tag, s2, sizeof(s2) / sizeof(s2[0]));
+            gsub_run_stage(&buf, OT_STAGE_ARAB_2, script_tag, lang_tag, s2, sizeof(s2) / sizeof(s2[0]));
             XF_FeatReq s3[24];
             size_t n3 = 0;
             s3[n3++] = (XF_FeatReq){ XF_TAG('r','l','i','g'), MASK_GLOBAL, 0 };
@@ -1928,7 +2261,8 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
             s3[n3++] = (XF_FeatReq){ XF_TAG('c','a','l','t'), MASK_GLOBAL, 0 };
             if (!disable_liga) s3[n3++] = (XF_FeatReq){ XF_TAG('l','i','g','a'), MASK_GLOBAL, 0 };
             for (size_t u = 0; u < user_cnt; ++u) s3[n3++] = user_reqs[u];
-            gsub_run_stage(&buf, script_tag, lang_tag, s3, n3);
+            uint8_t arab3_id = user_cnt ? 0u : (disable_liga ? OT_STAGE_ARAB_3_NOLIGA : OT_STAGE_ARAB_3_LIGA);
+            gsub_run_stage(&buf, arab3_id, script_tag, lang_tag, s3, n3);
         } else {
             XF_FeatReq std_reqs[28];
             size_t nr = 0;
@@ -1944,10 +2278,11 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
             }
             std_reqs[nr++] = (XF_FeatReq){ XF_TAG('c','a','l','t'), MASK_GLOBAL, 0 };
             for (size_t u = 0; u < user_cnt; ++u) std_reqs[nr++] = user_reqs[u];
-            gsub_run_stage(&buf, script_tag, lang_tag, std_reqs, nr);
+            uint8_t std_id = user_cnt ? 0u : (disable_liga ? OT_STAGE_STD_NOLIGA : OT_STAGE_STD_LIGA);
+            gsub_run_stage(&buf, std_id, script_tag, lang_tag, std_reqs, nr);
         }
         if (buf.oom) {
-            xf_face_free(face, buf.items);
+            ot_buf_free(&buf);
             return XF_SFNT_ERR_NOMEM;
         }
     }
@@ -1971,12 +2306,12 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
         }
         int32_t adv = 0;
         st = xf_sfnt_glyph_advance(face, buf.items[i].gid, &adv);
-        if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
+        if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
         buf.items[i].x_adv_fu = adv;
     }
 
     /* 5. GPOS Positioning (or legacy 'kern' fallback when GPOS has no kerning lookups). */
-    size_t kern_lookups = 0u;
+    bool has_gpos_kern = false;
     if (face->gpos_data && face->gpos_len >= 10u) {
         XF_FeatReq pos_reqs[24];
         size_t np = 0;
@@ -1984,20 +2319,21 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
         pos_reqs[np++] = (XF_FeatReq){ XF_TAG('b','l','w','m'), MASK_GLOBAL, 0 };
         pos_reqs[np++] = (XF_FeatReq){ XF_TAG('d','i','s','t'), MASK_GLOBAL, 0 };
         if (!disable_kern) {
-            XF_FeatReq kreq = { XF_TAG('k','e','r','n'), MASK_GLOBAL, 0 };
-            XF_PlannedLookup kplan[32];
-            kern_lookups = collect_lookups(face->gpos_data, face->gpos_len, script_tag, lang_tag,
-                                           &kreq, 1u, kplan, 32u);
-            pos_reqs[np++] = kreq;
+            pos_reqs[np++] = (XF_FeatReq){ XF_TAG('k','e','r','n'), MASK_GLOBAL, 0 };
         }
         pos_reqs[np++] = (XF_FeatReq){ XF_TAG('c','u','r','s'), MASK_GLOBAL, 0 };
         pos_reqs[np++] = (XF_FeatReq){ XF_TAG('m','a','r','k'), MASK_GLOBAL, 0 };
         pos_reqs[np++] = (XF_FeatReq){ XF_TAG('m','k','m','k'), MASK_GLOBAL, 0 };
         for (size_t u = 0; u < user_cnt; ++u) pos_reqs[np++] = user_reqs[u];
-        (void)gpos_run_stage(&buf, script_tag, lang_tag, pos_reqs, np);
+        uint8_t gpos_id = user_cnt ? 0u : (disable_kern ? OT_STAGE_GPOS_NOKERN : OT_STAGE_GPOS_KERN);
+        (void)gpos_run_stage(&buf, gpos_id, script_tag, lang_tag, pos_reqs, np, &has_gpos_kern);
+        if (buf.oom) {
+            ot_buf_free(&buf);
+            return XF_SFNT_ERR_NOMEM;
+        }
     }
 
-    if (!disable_kern && kern_lookups == 0u && face->info.has_kerning && buf.len > 1u) {
+    if (!disable_kern && !has_gpos_kern && face->info.has_kerning && buf.len > 1u) {
         for (size_t i = 0; i + 1u < buf.len; ++i) {
             if (buf.items[i].zero_advance) continue;
             size_t j = i + 1u;
@@ -2007,7 +2343,7 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
             uint32_t left_g  = rtl ? buf.items[j].gid : buf.items[i].gid;
             uint32_t right_g = rtl ? buf.items[i].gid : buf.items[j].gid;
             st = xf_sfnt_kern_pair(face, left_g, right_g, 0, &kfu);
-            if (st != XF_SFNT_OK) { xf_face_free(face, buf.items); return st; }
+            if (st != XF_SFNT_OK) { ot_buf_free(&buf); return st; }
             if (rtl) buf.items[j].x_adv_fu += kfu;
             else     buf.items[i].x_adv_fu += kfu;
         }
@@ -2015,33 +2351,27 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
 
     /* 6. Convert to visual L-to-R order, scale design units to 26.6, and resolve attachments! */
     if (buf.len == 0u) {
-        xf_face_free(face, buf.items);
+        ot_buf_free(&buf);
         return XF_SFNT_OK;
     }
 
-    XF_ShapedGlyph *out = xf_face_alloc(face, buf.len * sizeof(XF_ShapedGlyph));
-    int32_t *pen_x = xf_face_alloc(face, buf.len * sizeof(int32_t));
-    uint8_t *resolved = xf_face_alloc(face, buf.len);
-    if (!out || !pen_x || !resolved) {
-        xf_face_free(face, resolved);
-        xf_face_free(face, pen_x);
-        xf_face_free(face, out);
-        xf_face_free(face, buf.items);
+    size_t n = buf.len;
+    XF_ShapedGlyph *out = xf_face_alloc(face, n * sizeof(XF_ShapedGlyph));
+    if (!out) {
+        ot_buf_free(&buf);
         return XF_SFNT_ERR_NOMEM;
     }
-    memset(resolved, 0, buf.len);
 
     uint16_t upem = face->info.units_per_em;
-    size_t n = buf.len;
-    int32_t cur_pen = 0;
+    bool any_attach = false;
     for (size_t vis = 0; vis < n; ++vis) {
         size_t log_i = rtl ? (n - 1u - vis) : vis;
         const XF_OtGlyph *g = &buf.items[log_i];
+        if (g->attach_to >= 0) any_attach = true;
         int32_t xa = g->zero_advance ? 0 : xf_scale_fu_to_26_6(g->x_adv_fu, size_26_6, upem);
         int32_t ya = g->zero_advance ? 0 : xf_scale_fu_to_26_6(g->y_adv_fu, size_26_6, upem);
         int32_t xo = xf_scale_fu_to_26_6(g->x_off_fu, size_26_6, upem);
         int32_t yo = xf_scale_fu_to_26_6(g->y_off_fu, size_26_6, upem);
-        pen_x[vis] = cur_pen;
         out[vis] = (XF_ShapedGlyph){
             .glyph_id = g->gid,
             .cluster = g->cluster,
@@ -2050,35 +2380,58 @@ XF_SfntStatus xf_sfnt_shape32(XF_SfntFace *face, int32_t size_26_6,
             .x_offset = xo,
             .y_offset = yo
         };
-        cur_pen += xa;
     }
 
-    /* Resolve mark/cursive attachment chains (topological loop bounded by 8 hops). */
-    for (int pass = 0; pass < 8; ++pass) {
-        bool progress = false;
-        for (size_t log_i = 0; log_i < n; ++log_i) {
-            size_t vis_i = rtl ? (n - 1u - log_i) : log_i;
-            if (resolved[vis_i]) continue;
-            int32_t att_log = buf.items[log_i].attach_to;
-            if (att_log < 0 || (size_t)att_log >= n) {
-                resolved[vis_i] = 1u;
-                continue;
+    if (any_attach) {
+        int32_t stack_pen[64];
+        uint8_t stack_res[64];
+        int32_t *pen_x = (n <= 64u) ? stack_pen : xf_face_alloc(face, n * sizeof(int32_t));
+        uint8_t *resolved = (n <= 64u) ? stack_res : xf_face_alloc(face, n);
+        if (!pen_x || !resolved) {
+            if (n > 64u) {
+                xf_face_free(face, resolved);
+                xf_face_free(face, pen_x);
             }
-            size_t vis_b = rtl ? (n - 1u - (size_t)att_log) : (size_t)att_log;
-            if (!resolved[vis_b]) continue;
-            int32_t dx = xf_scale_fu_to_26_6(buf.items[log_i].anchor_dx_fu, size_26_6, upem);
-            int32_t dy = xf_scale_fu_to_26_6(buf.items[log_i].anchor_dy_fu, size_26_6, upem);
-            out[vis_i].x_offset += (pen_x[vis_b] - pen_x[vis_i]) + out[vis_b].x_offset + dx;
-            out[vis_i].y_offset += out[vis_b].y_offset + dy;
-            resolved[vis_i] = 1u;
-            progress = true;
+            xf_face_free(face, out);
+            ot_buf_free(&buf);
+            return XF_SFNT_ERR_NOMEM;
         }
-        if (!progress) break;
+        int32_t cur_pen = 0;
+        for (size_t vis = 0; vis < n; ++vis) {
+            pen_x[vis] = cur_pen;
+            cur_pen += out[vis].x_advance;
+        }
+        memset(resolved, 0, n);
+
+        /* Resolve mark/cursive attachment chains (topological loop bounded by 8 hops). */
+        for (int pass = 0; pass < 8; ++pass) {
+            bool progress = false;
+            for (size_t log_i = 0; log_i < n; ++log_i) {
+                size_t vis_i = rtl ? (n - 1u - log_i) : log_i;
+                if (resolved[vis_i]) continue;
+                int32_t att_log = buf.items[log_i].attach_to;
+                if (att_log < 0 || (size_t)att_log >= n) {
+                    resolved[vis_i] = 1u;
+                    continue;
+                }
+                size_t vis_b = rtl ? (n - 1u - (size_t)att_log) : (size_t)att_log;
+                if (!resolved[vis_b]) continue;
+                int32_t dx = xf_scale_fu_to_26_6(buf.items[log_i].anchor_dx_fu, size_26_6, upem);
+                int32_t dy = xf_scale_fu_to_26_6(buf.items[log_i].anchor_dy_fu, size_26_6, upem);
+                out[vis_i].x_offset += (pen_x[vis_b] - pen_x[vis_i]) + out[vis_b].x_offset + dx;
+                out[vis_i].y_offset += out[vis_b].y_offset + dy;
+                resolved[vis_i] = 1u;
+                progress = true;
+            }
+            if (!progress) break;
+        }
+        if (n > 64u) {
+            xf_face_free(face, resolved);
+            xf_face_free(face, pen_x);
+        }
     }
 
-    xf_face_free(face, resolved);
-    xf_face_free(face, pen_x);
-    xf_face_free(face, buf.items);
+    ot_buf_free(&buf);
     *out_glyphs = out;
     *out_count = n;
     return XF_SFNT_OK;

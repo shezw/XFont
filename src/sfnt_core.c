@@ -104,6 +104,34 @@ XF_SfntStatus xf_load_table(XF_SfntFace *f, uint32_t tag, uint8_t **out_data, ui
     return XF_SFNT_OK;
 }
 
+XF_SfntStatus xf_load_table_view(XF_SfntFace *f, uint32_t tag,
+                                 const uint8_t **out_data, uint32_t *out_len, bool *out_owned) {
+    *out_data = NULL;
+    *out_len = 0;
+    *out_owned = false;
+    const XF_SfntTableEntry *e = xf_find_table(f, tag);
+    if (!e || e->length == 0u) return XF_SFNT_ERR_NOT_FOUND;
+    const uint8_t *mem = f->owned_sfnt ? f->owned_sfnt : f->stream.memory;
+    if (mem) {
+        uint64_t mem_sz = f->owned_sfnt ? (uint64_t)f->owned_sfnt_size : f->stream.size;
+        if ((uint64_t)e->offset > mem_sz || (uint64_t)e->length > mem_sz - (uint64_t)e->offset) {
+            return XF_SFNT_ERR_CORRUPT;
+        }
+        *out_data = mem + e->offset;
+        *out_len = e->length;
+        *out_owned = false;
+        return XF_SFNT_OK;
+    }
+    uint8_t *buf = NULL;
+    uint32_t len = 0;
+    XF_SfntStatus st = xf_load_table(f, tag, &buf, &len);
+    if (st != XF_SFNT_OK) return st;
+    *out_data = buf;
+    *out_len = len;
+    *out_owned = true;
+    return XF_SFNT_OK;
+}
+
 int32_t xf_scale_fu_to_26_6(int32_t val_fu, int32_t size_26_6, uint16_t upem) {
     if (!upem || !val_fu || size_26_6 <= 0) return 0;
     int64_t num = (int64_t)val_fu * (int64_t)size_26_6;
@@ -113,13 +141,22 @@ int32_t xf_scale_fu_to_26_6(int32_t val_fu, int32_t size_26_6, uint16_t upem) {
 
 XF_SfntStatus xf_outline_push(XF_SfntFace *f, XF_SfntOutline *o, XF_PathVerb verb,
                               float p0, float p1, float p2, float p3, float p4, float p5) {
-    if (o->count == o->capacity) {
-        size_t next = o->capacity ? o->capacity * 2u : 32u;
-        if (next > (SIZE_MAX / sizeof(XF_OutlineOp))) return XF_SFNT_ERR_LIMIT;
-        XF_OutlineOp *grown = xf_face_realloc(f, o->ops,
-                                              o->capacity * sizeof(XF_OutlineOp),
-                                              next * sizeof(XF_OutlineOp));
-        if (!grown) return XF_SFNT_ERR_NOMEM;
+    size_t cap = o->capacity & ~XF_OUTLINE_STACK_BIT;
+    bool on_stack = (o->capacity & XF_OUTLINE_STACK_BIT) != 0u;
+    if (o->count == cap) {
+        size_t next = cap ? cap * 2u : 32u;
+        if (next > ((SIZE_MAX >> 1) / sizeof(XF_OutlineOp))) return XF_SFNT_ERR_LIMIT;
+        XF_OutlineOp *grown;
+        if (on_stack) {
+            grown = xf_face_alloc(f, next * sizeof(XF_OutlineOp));
+            if (!grown) return XF_SFNT_ERR_NOMEM;
+            if (o->count > 0u) memcpy(grown, o->ops, o->count * sizeof(XF_OutlineOp));
+        } else {
+            grown = xf_face_realloc(f, o->ops,
+                                    cap * sizeof(XF_OutlineOp),
+                                    next * sizeof(XF_OutlineOp));
+            if (!grown) return XF_SFNT_ERR_NOMEM;
+        }
         o->ops = grown;
         o->capacity = next;
     }
@@ -238,7 +275,9 @@ void xf_outline_compute_bounds(XF_SfntOutline *o) {
 
 void xf_sfnt_free_outline(XF_SfntFace *face, XF_SfntOutline *outline) {
     if (!face || !outline) return;
-    xf_face_free(face, outline->ops);
+    if (!(outline->capacity & XF_OUTLINE_STACK_BIT)) {
+        xf_face_free(face, outline->ops);
+    }
     *outline = (XF_SfntOutline){0};
 }
 
@@ -1314,24 +1353,25 @@ XF_SfntStatus xf_sfnt_open(const XF_SfntStream *stream, uint32_t face_index,
 void xf_sfnt_close(XF_SfntFace *f) {
     if (!f) return;
     XF_SfntAlloc alloc = f->alloc;
+#ifndef XFONT_LITE
+    xf_ot_cache_free(f);
+    if (f->owned_tables & XF_TBL_OWN_GDEF) xf_face_free(f, (void *)f->gdef_data);
+    if (f->owned_tables & XF_TBL_OWN_GSUB) xf_face_free(f, (void *)f->gsub_data);
+    if (f->owned_tables & XF_TBL_OWN_GPOS) xf_face_free(f, (void *)f->gpos_data);
+#endif
+    if (f->owned_tables & XF_TBL_OWN_CMAP) xf_face_free(f, (void *)f->cmap_data);
+    if (f->owned_tables & XF_TBL_OWN_HMTX) xf_face_free(f, (void *)f->hmtx_data);
+    if (f->owned_tables & XF_TBL_OWN_HVAR) xf_face_free(f, (void *)f->hvar_data);
+    if (f->owned_tables & XF_TBL_OWN_KERN) xf_face_free(f, (void *)f->kern_data);
+    if (f->owned_tables & XF_TBL_OWN_BASE) xf_face_free(f, (void *)f->base_data);
+    if (f->owned_tables & XF_TBL_OWN_COLR) xf_face_free(f, (void *)f->colr_data);
+    if (f->owned_tables & XF_TBL_OWN_CPAL) xf_face_free(f, (void *)f->cpal_data);
+    if (f->owned_tables & XF_TBL_OWN_CBLC) xf_face_free(f, (void *)f->cblc_data);
     xf_face_free(f, f->owned_sfnt);
     xf_face_free(f, f->tables);
     xf_face_free(f, f->cff_fd_array);
     xf_face_free(f, f->axes);
     xf_face_free(f, f->norm_coords);
-    xf_face_free(f, f->cmap_data);
-    xf_face_free(f, f->hmtx_data);
-    xf_face_free(f, f->hvar_data);
-    xf_face_free(f, f->kern_data);
-    xf_face_free(f, f->base_data);
-    xf_face_free(f, f->colr_data);
-    xf_face_free(f, f->cpal_data);
-    xf_face_free(f, f->cblc_data);
-#ifndef XFONT_LITE
-    xf_face_free(f, f->gdef_data);
-    xf_face_free(f, f->gsub_data);
-    xf_face_free(f, f->gpos_data);
-#endif
     xf_free(&alloc, f);
 }
 
@@ -1351,9 +1391,10 @@ XF_SfntStatus xf_sfnt_set_variations(XF_SfntFace *f, const XF_SfntVariation *coo
     if (!f) return XF_SFNT_ERR_INVALID;
     if (!f->axis_count) return XF_SFNT_OK;
 
-    uint8_t *avar = NULL;
+    const uint8_t *avar = NULL;
     uint32_t avar_len = 0;
-    XF_SfntStatus st = xf_load_table(f, XF_TAG('a','v','a','r'), &avar, &avar_len);
+    bool avar_owned = false;
+    XF_SfntStatus st = xf_load_table_view(f, XF_TAG('a','v','a','r'), &avar, &avar_len, &avar_owned);
     if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) return st;
 
     bool any_nonzero = false;
@@ -1408,7 +1449,7 @@ XF_SfntStatus xf_sfnt_set_variations(XF_SfntFace *f, const XF_SfntVariation *coo
         if (q != 0) any_nonzero = true;
     }
 
-    xf_face_free(f, avar);
+    if (avar_owned) xf_face_free(f, (void *)avar);
     f->has_active_vars = any_nonzero;
     return XF_SFNT_OK;
 }
@@ -1500,18 +1541,19 @@ static XF_SfntStatus ensure_cmap(XF_SfntFace *f) {
         if (st == XF_SFNT_OK) f->cmap_ready = true;
         return st;
     }
-    uint8_t *data = NULL;
+    const uint8_t *data = NULL;
     uint32_t len = 0;
-    XF_SfntStatus st = xf_load_table(f, XF_TAG('c','m','a','p'), &data, &len);
+    bool owned = false;
+    XF_SfntStatus st = xf_load_table_view(f, XF_TAG('c','m','a','p'), &data, &len, &owned);
     if (st == XF_SFNT_ERR_NOT_FOUND) {
         f->cmap_ready = true;
         return XF_SFNT_OK;
     }
     if (st != XF_SFNT_OK) return st;
-    if (len < 4u) { xf_face_free(f, data); return XF_SFNT_ERR_CORRUPT; }
+    if (len < 4u) { if (owned) xf_face_free(f, (void *)data); return XF_SFNT_ERR_CORRUPT; }
 
     uint16_t nsub = read16(data + 2);
-    if (4u + (uint64_t)nsub * 8u > len) { xf_face_free(f, data); return XF_SFNT_ERR_CORRUPT; }
+    if (4u + (uint64_t)nsub * 8u > len) { if (owned) xf_face_free(f, (void *)data); return XF_SFNT_ERR_CORRUPT; }
 
     int best_rank = 0;
     uint32_t best_off = 0;
@@ -1537,6 +1579,7 @@ static XF_SfntStatus ensure_cmap(XF_SfntFace *f) {
 
     f->cmap_data = data;
     f->cmap_len = len;
+    if (owned) f->owned_tables |= XF_TBL_OWN_CMAP;
     f->cmap_sub_off = best_off;
     f->cmap_sub_fmt = best_fmt;
     f->cmap_uvs_off = uvs_off;
@@ -1686,6 +1729,17 @@ XF_SfntStatus xf_sfnt_glyph_index(XF_SfntFace *face, uint32_t codepoint,
         return XF_SFNT_OK;
     }
 
+    if (codepoint < 128u) {
+        uint32_t cached = face->ascii_gid_plus1[codepoint];
+        if (cached != 0u) {
+            *out_gid = cached - 1u;
+            return XF_SFNT_OK;
+        }
+        uint32_t g = cmap_nominal_raw(face, codepoint);
+        face->ascii_gid_plus1[codepoint] = g + 1u;
+        *out_gid = g;
+        return XF_SFNT_OK;
+    }
     *out_gid = cmap_nominal_raw(face, codepoint);
     return XF_SFNT_OK;
 }
@@ -1697,25 +1751,28 @@ static XF_SfntStatus ensure_hmtx(XF_SfntFace *f) {
         f->hmtx_ready = true;
         return XF_SFNT_OK;
     }
-    uint8_t *hmtx = NULL, *hvar = NULL;
+    const uint8_t *hmtx = NULL, *hvar = NULL;
     uint32_t hmtx_len = 0, hvar_len = 0;
-    XF_SfntStatus st = xf_load_table(f, XF_TAG('h','m','t','x'), &hmtx, &hmtx_len);
+    bool hmtx_owned = false, hvar_owned = false;
+    XF_SfntStatus st = xf_load_table_view(f, XF_TAG('h','m','t','x'), &hmtx, &hmtx_len, &hmtx_owned);
     if (st != XF_SFNT_OK) return st;
     if (f->number_of_hmetrics == 0u || (uint32_t)f->number_of_hmetrics * 4u > hmtx_len) {
-        xf_face_free(f, hmtx);
+        if (hmtx_owned) xf_face_free(f, (void *)hmtx);
         return XF_SFNT_ERR_CORRUPT;
     }
     if (f->axis_count > 0u) {
-        XF_SfntStatus hst = xf_load_table(f, XF_TAG('H','V','A','R'), &hvar, &hvar_len);
+        XF_SfntStatus hst = xf_load_table_view(f, XF_TAG('H','V','A','R'), &hvar, &hvar_len, &hvar_owned);
         if (hst != XF_SFNT_OK && hst != XF_SFNT_ERR_NOT_FOUND) {
-            xf_face_free(f, hmtx);
+            if (hmtx_owned) xf_face_free(f, (void *)hmtx);
             return hst;
         }
     }
     f->hmtx_data = hmtx;
     f->hmtx_len = hmtx_len;
+    if (hmtx_owned) f->owned_tables |= XF_TBL_OWN_HMTX;
     f->hvar_data = hvar;
     f->hvar_len = hvar_len;
+    if (hvar_owned) f->owned_tables |= XF_TBL_OWN_HVAR;
     f->hmtx_ready = true;
     return XF_SFNT_OK;
 }
@@ -1843,9 +1900,9 @@ XF_SfntStatus xf_sfnt_glyph_metrics(XF_SfntFace *face, uint32_t gid, int32_t siz
     return XF_SFNT_OK;
 }
 
-XF_SfntStatus xf_sfnt_load_outline(XF_SfntFace *face, uint32_t gid, XF_SfntOutline *out) {
+XF_SfntStatus xf_sfnt_load_outline_into(XF_SfntFace *face, uint32_t gid, XF_SfntOutline *out) {
     if (!face || !out || gid >= face->info.num_glyphs) return XF_SFNT_ERR_INVALID;
-    *out = (XF_SfntOutline){0};
+    xf_outline_reset(out);
     if (face->info.is_cff) {
         return xf_cff_load_outline(face, gid, out, NULL, false);
     }
@@ -1855,6 +1912,12 @@ XF_SfntStatus xf_sfnt_load_outline(XF_SfntFace *face, uint32_t gid, XF_SfntOutli
     return XF_SFNT_ERR_UNSUPPORTED;
 }
 
+XF_SfntStatus xf_sfnt_load_outline(XF_SfntFace *face, uint32_t gid, XF_SfntOutline *out) {
+    if (!face || !out || gid >= face->info.num_glyphs) return XF_SFNT_ERR_INVALID;
+    *out = (XF_SfntOutline){0};
+    return xf_sfnt_load_outline_into(face, gid, out);
+}
+
 /* --- Legacy 'kern' Format 0 --- */
 static XF_SfntStatus ensure_kern(XF_SfntFace *f) {
     if (f->kern_ready) return XF_SFNT_OK;
@@ -1862,9 +1925,10 @@ static XF_SfntStatus ensure_kern(XF_SfntFace *f) {
         f->kern_ready = true;
         return XF_SFNT_OK;
     }
-    uint8_t *data = NULL;
+    const uint8_t *data = NULL;
     uint32_t len = 0;
-    XF_SfntStatus st = xf_load_table(f, XF_TAG('k','e','r','n'), &data, &len);
+    bool owned = false;
+    XF_SfntStatus st = xf_load_table_view(f, XF_TAG('k','e','r','n'), &data, &len, &owned);
     if (st == XF_SFNT_ERR_NOT_FOUND) {
         f->kern_ready = true;
         return XF_SFNT_OK;
@@ -1872,6 +1936,7 @@ static XF_SfntStatus ensure_kern(XF_SfntFace *f) {
     if (st != XF_SFNT_OK) return st;
     f->kern_data = data;
     f->kern_len = len;
+    if (owned) f->owned_tables |= XF_TBL_OWN_KERN;
     f->kern_ready = true;
     return XF_SFNT_OK;
 }
@@ -1938,12 +2003,14 @@ XF_SfntStatus xf_sfnt_baseline(XF_SfntFace *face, uint32_t baseline_tag, uint32_
         if (face->raw_cff) {
             face->base_ready = true;
         } else {
-            uint8_t *data = NULL;
+            const uint8_t *data = NULL;
             uint32_t len = 0;
-            XF_SfntStatus st = xf_load_table(face, XF_TAG('B','A','S','E'), &data, &len);
+            bool owned = false;
+            XF_SfntStatus st = xf_load_table_view(face, XF_TAG('B','A','S','E'), &data, &len, &owned);
             if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) return st;
             face->base_data = data;
             face->base_len = len;
+            if (owned) face->owned_tables |= XF_TBL_OWN_BASE;
             face->base_ready = true;
         }
     }

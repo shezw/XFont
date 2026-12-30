@@ -486,7 +486,7 @@ typedef struct {
 
 XF_SfntStatus xf_cff_load_outline(XF_SfntFace *f, uint32_t gid, XF_SfntOutline *out,
                                   int32_t *out_width_fu, bool width_only) {
-    if (out) *out = (XF_SfntOutline){0};
+    if (out) xf_outline_reset(out);
     if (gid >= f->cff_charstrings.count) return XF_SFNT_ERR_INVALID;
 
     const XF_CffFontDict *fd = NULL;

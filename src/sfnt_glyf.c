@@ -418,12 +418,29 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
     }
     if (len < 10u) return XF_SFNT_ERR_CORRUPT;
 
-    uint8_t *buf = xf_face_alloc(f, len);
-    if (!buf) return XF_SFNT_ERR_NOMEM;
-    st = xf_read_exact(f, (uint64_t)base + off, buf, len);
-    if (st != XF_SFNT_OK) {
-        xf_face_free(f, buf);
-        return st;
+    uint8_t stack_buf[512];
+    const uint8_t *buf = NULL;
+    bool buf_owned = false;
+    const uint8_t *mem = f->owned_sfnt ? f->owned_sfnt : f->stream.memory;
+    if (mem) {
+        uint64_t mem_sz = f->owned_sfnt ? (uint64_t)f->owned_sfnt_size : f->stream.size;
+        uint64_t abs_off = (uint64_t)base + (uint64_t)off;
+        if (abs_off > mem_sz || (uint64_t)len > mem_sz - abs_off) return XF_SFNT_ERR_CORRUPT;
+        buf = mem + abs_off;
+    } else if (len <= sizeof(stack_buf)) {
+        st = xf_read_exact(f, (uint64_t)base + off, stack_buf, len);
+        if (st != XF_SFNT_OK) return st;
+        buf = stack_buf;
+    } else {
+        uint8_t *heap_buf = xf_face_alloc(f, len);
+        if (!heap_buf) return XF_SFNT_ERR_NOMEM;
+        st = xf_read_exact(f, (uint64_t)base + off, heap_buf, len);
+        if (st != XF_SFNT_OK) {
+            xf_face_free(f, heap_buf);
+            return st;
+        }
+        buf = heap_buf;
+        buf_owned = true;
     }
 
     int16_t nc = read_i16(buf);
@@ -433,7 +450,7 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
     if (out_bbox) memcpy(out_bbox, hdr_bbox, sizeof(hdr_bbox));
     if (nc == 0) {
         if (out_empty) *out_empty = true;
-        xf_face_free(f, buf);
+        if (buf_owned) xf_face_free(f, (void *)buf);
         return XF_SFNT_OK;
     }
     if (out_empty) *out_empty = false;
@@ -441,23 +458,31 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
     if (nc > 0) {
         uint16_t num_contours = (uint16_t)nc;
         size_t pos = 10u + (size_t)num_contours * 2u;
-        if (pos + 2u > len) { xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+        if (pos + 2u > len) { if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
         uint16_t instr_len = read16(buf + pos);
         pos += 2u + instr_len;
-        if (pos > len) { xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+        if (pos > len) { if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
 
         uint16_t prev_end = 0;
         for (uint16_t c = 0; c < num_contours; ++c) {
             uint16_t ep = read16(buf + 10u + c * 2u);
-            if (c > 0u && ep < prev_end) { xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+            if (c > 0u && ep < prev_end) { if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
             prev_end = ep;
         }
         uint32_t n_pts = (uint32_t)prev_end + 1u;
         uint32_t alloc_pts = n_pts + 4u; /* +4 phantom points for gvar */
         size_t pts_mem_bytes = (size_t)alloc_pts * (sizeof(float) * 2u + 1u) +
                                (size_t)num_contours * sizeof(uint16_t);
-        uint8_t *pmem = xf_face_alloc(f, pts_mem_bytes);
-        if (!pmem) { xf_face_free(f, buf); return XF_SFNT_ERR_NOMEM; }
+        float stack_pmem[512];
+        uint8_t *pmem = NULL;
+        bool pmem_owned = false;
+        if (pts_mem_bytes <= sizeof(stack_pmem)) {
+            pmem = (uint8_t *)stack_pmem;
+        } else {
+            pmem = xf_face_alloc(f, pts_mem_bytes);
+            if (!pmem) { if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_NOMEM; }
+            pmem_owned = true;
+        }
 
         float *px = (float *)pmem;
         float *py = px + alloc_pts;
@@ -466,13 +491,13 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
         for (uint16_t c = 0; c < num_contours; ++c) end_pts[c] = read16(buf + 10u + c * 2u);
 
         for (uint32_t i = 0; i < n_pts; ) {
-            if (pos >= len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+            if (pos >= len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
             uint8_t fl = buf[pos++];
             flags[i++] = fl;
             if (fl & TT_REPEAT) {
-                if (pos >= len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (pos >= len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 uint8_t rep = buf[pos++];
-                if (i + rep > n_pts) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (i + rep > n_pts) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 for (uint8_t r = 0; r < rep; ++r) flags[i++] = fl;
             }
         }
@@ -481,11 +506,11 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
         for (uint32_t i = 0; i < n_pts; ++i) {
             uint8_t fl = flags[i];
             if (fl & TT_X_SHORT) {
-                if (pos >= len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (pos >= len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 int32_t d = buf[pos++];
                 cur_x += (fl & TT_X_SAME_OR_POS) ? d : -d;
             } else if (!(fl & TT_X_SAME_OR_POS)) {
-                if (pos + 2u > len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (pos + 2u > len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 cur_x += read_i16(buf + pos);
                 pos += 2u;
             }
@@ -496,11 +521,11 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
         for (uint32_t i = 0; i < n_pts; ++i) {
             uint8_t fl = flags[i];
             if (fl & TT_Y_SHORT) {
-                if (pos >= len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (pos >= len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 int32_t d = buf[pos++];
                 cur_y += (fl & TT_Y_SAME_OR_POS) ? d : -d;
             } else if (!(fl & TT_Y_SAME_OR_POS)) {
-                if (pos + 2u > len) { xf_face_free(f, pmem); xf_face_free(f, buf); return XF_SFNT_ERR_CORRUPT; }
+                if (pos + 2u > len) { if (pmem_owned) xf_face_free(f, pmem); if (buf_owned) xf_face_free(f, (void *)buf); return XF_SFNT_ERR_CORRUPT; }
                 cur_y += read_i16(buf + pos);
                 pos += 2u;
             }
@@ -516,8 +541,8 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
             px[n_pts + 3u] = 0.0f;       py[n_pts + 3u] = (float)f->info.descender;
             st = apply_gvar_simple(f, gid, end_pts, num_contours, px, py, alloc_pts);
             if (st != XF_SFNT_OK) {
-                xf_face_free(f, pmem);
-                xf_face_free(f, buf);
+                if (pmem_owned) xf_face_free(f, pmem);
+                if (buf_owned) xf_face_free(f, (void *)buf);
                 return st;
             }
         }
@@ -589,8 +614,8 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
                 out_bbox[3] = (int16_t)ceilf(out->ymax);
             }
         }
-        xf_face_free(f, pmem);
-        xf_face_free(f, buf);
+        if (pmem_owned) xf_face_free(f, pmem);
+        if (buf_owned) xf_face_free(f, (void *)buf);
         return st;
     }
 
@@ -677,13 +702,13 @@ static XF_SfntStatus load_glyf_recursive(XF_SfntFace *f, uint32_t gid, XF_SfntOu
             out_bbox[3] = (int16_t)ceilf(out->ymax);
         }
     }
-    xf_face_free(f, buf);
+    if (buf_owned) xf_face_free(f, (void *)buf);
     return st;
 }
 
 XF_SfntStatus xf_glyf_load_outline(XF_SfntFace *f, uint32_t gid, XF_SfntOutline *out,
                                    int16_t *out_bbox, bool *out_empty) {
-    *out = (XF_SfntOutline){0};
+    xf_outline_reset(out);
     XF_SfntStatus st = load_glyf_recursive(f, gid, out, out_bbox, out_empty, 0u);
     if (st != XF_SFNT_OK) {
         xf_sfnt_free_outline(f, out);

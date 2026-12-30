@@ -47,6 +47,24 @@ typedef struct {
     float max_val;
 } XF_VarAxis;
 
+enum {
+    XF_TBL_OWN_CMAP = 1u << 0,
+    XF_TBL_OWN_HMTX = 1u << 1,
+    XF_TBL_OWN_HVAR = 1u << 2,
+    XF_TBL_OWN_KERN = 1u << 3,
+    XF_TBL_OWN_BASE = 1u << 4,
+    XF_TBL_OWN_COLR = 1u << 5,
+    XF_TBL_OWN_CPAL = 1u << 6,
+    XF_TBL_OWN_CBLC = 1u << 7,
+    XF_TBL_OWN_GDEF = 1u << 8,
+    XF_TBL_OWN_GSUB = 1u << 9,
+    XF_TBL_OWN_GPOS = 1u << 10
+};
+
+#ifndef XFONT_LITE
+typedef struct XF_OtCache XF_OtCache;
+#endif
+
 struct XF_SfntFace {
     XF_SfntAlloc alloc;
     XF_SfntStream stream;
@@ -85,47 +103,51 @@ struct XF_SfntFace {
     uint16_t axis_count;
     bool has_active_vars;
 
-    /* Lazily loaded tables (NULL until first query; never retained on error). */
-    uint8_t *cmap_data;
+    /* Lazily loaded tables (borrowed when backed by memory, owned on stream I/O). */
+    uint32_t owned_tables;
+
+    const uint8_t *cmap_data;
     uint32_t cmap_len;
     uint32_t cmap_sub_off;
     uint16_t cmap_sub_fmt;
     uint32_t cmap_uvs_off;
     int32_t raw_cff_ascii_gid[128];
+    uint32_t ascii_gid_plus1[128];
     bool cmap_ready;
 
-    uint8_t *hmtx_data;
+    const uint8_t *hmtx_data;
     uint32_t hmtx_len;
-    uint8_t *hvar_data;
+    const uint8_t *hvar_data;
     uint32_t hvar_len;
     bool hmtx_ready;
 
-    uint8_t *kern_data;
+    const uint8_t *kern_data;
     uint32_t kern_len;
     bool kern_ready;
 
-    uint8_t *base_data;
+    const uint8_t *base_data;
     uint32_t base_len;
     bool base_ready;
 
-    uint8_t *colr_data;
+    const uint8_t *colr_data;
     uint32_t colr_len;
-    uint8_t *cpal_data;
+    const uint8_t *cpal_data;
     uint32_t cpal_len;
     bool colr_ready;
 
-    uint8_t *cblc_data;
+    const uint8_t *cblc_data;
     uint32_t cblc_len;
     bool cblc_ready;
 
 #ifndef XFONT_LITE
-    uint8_t *gdef_data;
+    const uint8_t *gdef_data;
     uint32_t gdef_len;
-    uint8_t *gsub_data;
+    const uint8_t *gsub_data;
     uint32_t gsub_len;
-    uint8_t *gpos_data;
+    const uint8_t *gpos_data;
     uint32_t gpos_len;
     bool ot_ready;
+    XF_OtCache *ot_cache;
 #endif
 };
 
@@ -149,16 +171,34 @@ XF_SfntStatus xf_read_exact(XF_SfntFace *f, uint64_t offset, void *dst, size_t c
 /* Find SFNT table entry by 4-byte tag. */
 const XF_SfntTableEntry *xf_find_table(const XF_SfntFace *f, uint32_t tag);
 
-/* Allocate and read an entire SFNT table into memory. */
+/* Allocate and read an entire SFNT table into memory, or borrow a zero-copy view. */
 XF_SfntStatus xf_load_table(XF_SfntFace *f, uint32_t tag, uint8_t **out_data, uint32_t *out_len);
+XF_SfntStatus xf_load_table_view(XF_SfntFace *f, uint32_t tag,
+                                 const uint8_t **out_data, uint32_t *out_len, bool *out_owned);
+#ifndef XFONT_LITE
+void xf_ot_cache_free(XF_SfntFace *f);
+#endif
 
 /* Scale design units to 26.6 fixed point at `size_26_6`. */
 int32_t xf_scale_fu_to_26_6(int32_t val_fu, int32_t size_26_6, uint16_t upem);
 
-/* Outline builder helpers. */
+/* Outline builder helpers. High bit of capacity marks caller-owned stack storage. */
+#define XF_OUTLINE_STACK_BIT ((SIZE_MAX >> 1) + 1u)
+
+static inline void xf_outline_reset(XF_SfntOutline *o) {
+    if (o->capacity & XF_OUTLINE_STACK_BIT) {
+        o->count = 0u;
+        o->xmin = o->ymin = o->xmax = o->ymax = 0.0f;
+        o->has_bounds = false;
+    } else {
+        *o = (XF_SfntOutline){0};
+    }
+}
+
 XF_SfntStatus xf_outline_push(XF_SfntFace *f, XF_SfntOutline *o, XF_PathVerb verb,
                               float p0, float p1, float p2, float p3, float p4, float p5);
 void xf_outline_compute_bounds(XF_SfntOutline *o);
+XF_SfntStatus xf_sfnt_load_outline_into(XF_SfntFace *face, uint32_t gid, XF_SfntOutline *out);
 
 /* TrueType glyf/gvar loader (sfnt_glyf.c). */
 XF_SfntStatus xf_glyf_load_outline(XF_SfntFace *f, uint32_t gid, XF_SfntOutline *out,

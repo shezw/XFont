@@ -232,17 +232,20 @@ static XF_SfntStatus try_render_colrv0(XF_SfntFace *f, uint32_t gid, int32_t siz
                                        XF_SfntBitmap *out, bool *out_matched) {
     *out_matched = false;
     if (!f->colr_ready) {
-        uint8_t *colr = NULL, *cpal = NULL;
+        const uint8_t *colr = NULL, *cpal = NULL;
         uint32_t colr_l = 0, cpal_l = 0;
-        XF_SfntStatus s1 = xf_load_table(f, XF_TAG('C','O','L','R'), &colr, &colr_l);
+        bool colr_own = false, cpal_own = false;
+        XF_SfntStatus s1 = xf_load_table_view(f, XF_TAG('C','O','L','R'), &colr, &colr_l, &colr_own);
         if (s1 != XF_SFNT_OK && s1 != XF_SFNT_ERR_NOT_FOUND) return s1;
-        XF_SfntStatus s2 = xf_load_table(f, XF_TAG('C','P','A','L'), &cpal, &cpal_l);
+        XF_SfntStatus s2 = xf_load_table_view(f, XF_TAG('C','P','A','L'), &cpal, &cpal_l, &cpal_own);
         if (s2 != XF_SFNT_OK && s2 != XF_SFNT_ERR_NOT_FOUND) {
-            xf_face_free(f, colr);
+            if (colr_own) xf_face_free(f, (void *)colr);
             return s2;
         }
         f->colr_data = colr; f->colr_len = colr_l;
         f->cpal_data = cpal; f->cpal_len = cpal_l;
+        if (colr_own) f->owned_tables |= XF_TBL_OWN_COLR;
+        if (cpal_own) f->owned_tables |= XF_TBL_OWN_CPAL;
         f->colr_ready = true;
     }
     if (!f->colr_data || f->colr_len < 14u || !f->cpal_data || f->cpal_len < 14u) {
@@ -371,11 +374,13 @@ static XF_SfntStatus try_render_cbdt(XF_SfntFace *f, uint32_t gid, int32_t size_
     if (!cbdt_e) return XF_SFNT_OK;
 
     if (!f->cblc_ready) {
-        uint8_t *cblc = NULL;
+        const uint8_t *cblc = NULL;
         uint32_t cblc_l = 0;
-        XF_SfntStatus st = xf_load_table(f, XF_TAG('C','B','L','C'), &cblc, &cblc_l);
+        bool cblc_own = false;
+        XF_SfntStatus st = xf_load_table_view(f, XF_TAG('C','B','L','C'), &cblc, &cblc_l, &cblc_own);
         if (st != XF_SFNT_OK && st != XF_SFNT_ERR_NOT_FOUND) return st;
         f->cblc_data = cblc; f->cblc_len = cblc_l;
+        if (cblc_own) f->owned_tables |= XF_TBL_OWN_CBLC;
         f->cblc_ready = true;
     }
     if (!f->cblc_data || f->cblc_len < 8u) return XF_SFNT_OK;
@@ -511,6 +516,246 @@ static XF_SfntStatus try_render_cbdt(XF_SfntFace *f, uint32_t gid, int32_t size_
     return XF_SFNT_OK;
 }
 
+/* --- Direct Analytical A8 Scanline Rasterizer (zero edge-list / zero ARGB32) --- */
+enum { XF_DIRECT_A8_MAX_CELLS = 4096 };
+
+static void raster_a8_line(float *acc, int32_t w, int32_t h,
+                           float x0, float y0, float x1, float y1) {
+    float dir = 1.0f;
+    if (y0 == y1) return;
+    if (y0 > y1) {
+        float tx = x0; x0 = x1; x1 = tx;
+        float ty = y0; y0 = y1; y1 = ty;
+        dir = -1.0f;
+    }
+    if (y1 <= 0.0f || y0 >= (float)h) return;
+
+    float inv_dy = (x1 - x0) / (y1 - y0);
+    if (y0 < 0.0f) {
+        x0 += (0.0f - y0) * inv_dy;
+        y0 = 0.0f;
+    }
+    if (y1 > (float)h) {
+        x1 += ((float)h - y1) * inv_dy;
+        y1 = (float)h;
+    }
+    if (y1 <= y0) return;
+
+    int32_t stride = w + 1;
+    int32_t iy = (int32_t)floorf(y0);
+    if (iy < 0) iy = 0;
+    float fw = (float)w;
+
+    while (iy < h && (float)iy < y1) {
+        float ry0 = (y0 > (float)iy) ? y0 : (float)iy;
+        float ry1 = (y1 < (float)(iy + 1)) ? y1 : (float)(iy + 1);
+        float seg_h = ry1 - ry0;
+        if (seg_h > 0.0f) {
+            float rx0 = x0 + (ry0 - y0) * inv_dy;
+            float rx1 = x0 + (ry1 - y0) * inv_dy;
+            float sdy = dir * seg_h;
+            float xl = (rx0 < rx1) ? rx0 : rx1;
+            float xr = (rx0 < rx1) ? rx1 : rx0;
+            float *row = acc + (size_t)iy * (size_t)stride;
+
+            if (xr <= 0.0f) {
+                row[0] += sdy;
+            } else if (xl < fw) {
+                int32_t ix0 = (xl > 0.0f) ? (int32_t)floorf(xl) : 0;
+                int32_t ix1 = (xr < fw) ? (int32_t)floorf(xr) : w;
+                if (xl >= 0.0f && xr <= fw && (ix0 == ix1 || (xr == (float)(ix0 + 1) && ix0 < w))) {
+                    if (ix0 >= w) ix0 = w - 1;
+                    float xm = 0.5f * (xl + xr) - (float)ix0;
+                    row[ix0]     += sdy * (1.0f - xm);
+                    row[ix0 + 1] += sdy * xm;
+                } else {
+                    float dx = xr - xl;
+                    float dy_dx = (dx > 0.0f) ? (sdy / dx) : 0.0f;
+                    if (xl < 0.0f) {
+                        row[0] += (0.0f - xl) * dy_dx;
+                        xl = 0.0f;
+                    }
+                    if (xr > fw) xr = fw;
+                    int32_t ix = (int32_t)floorf(xl);
+                    if (ix < 0) ix = 0;
+                    while (ix < w && (float)ix < xr) {
+                        float cx0 = (xl > (float)ix) ? xl : (float)ix;
+                        float cx1 = (xr < (float)(ix + 1)) ? xr : (float)(ix + 1);
+                        float cw = cx1 - cx0;
+                        if (cw <= 0.0f) break;
+                        float sub_dy = cw * dy_dx;
+                        float xm = 0.5f * (cx0 + cx1) - (float)ix;
+                        row[ix]     += sub_dy * (1.0f - xm);
+                        row[ix + 1] += sub_dy * xm;
+                        ++ix;
+                    }
+                }
+            }
+        }
+        ++iy;
+    }
+}
+
+static void raster_a8_quad(float *acc, int32_t w, int32_t h,
+                           float x0, float y0, float x1, float y1, float x2, float y2) {
+    float ddx = x0 - 2.0f * x1 + x2;
+    float ddy = y0 - 2.0f * y1 + y2;
+    float d2 = ddx * ddx + ddy * ddy;
+    /* 0.125 px flatness tolerance: n = ceil((d2)^0.25) with branch fast-paths (no sqrtf). */
+    if (d2 <= 0.25f) {
+        raster_a8_line(acc, w, h, x0, y0, x2, y2);
+        return;
+    }
+    if (d2 <= 16.0f) {
+        float mx = 0.25f * (x0 + x2) + 0.5f * x1;
+        float my = 0.25f * (y0 + y2) + 0.5f * y1;
+        raster_a8_line(acc, w, h, x0, y0, mx, my);
+        raster_a8_line(acc, w, h, mx, my, x2, y2);
+        return;
+    }
+    int n;
+    if (d2 <= 81.0f) n = 3;
+    else if (d2 <= 256.0f) n = 4;
+    else {
+        n = (int)ceilf(sqrtf(sqrtf(d2)));
+        if (n < 5) n = 5;
+        if (n > 32) n = 32;
+    }
+    float dt = 1.0f / (float)n;
+    float dx1 = 2.0f * (x1 - x0) * dt + ddx * dt * dt;
+    float dy1 = 2.0f * (y1 - y0) * dt + ddy * dt * dt;
+    float ddx2 = 2.0f * ddx * dt * dt;
+    float ddy2 = 2.0f * ddy * dt * dt;
+    float px = x0, py = y0;
+    for (int i = 1; i < n; ++i) {
+        float nx = px + dx1;
+        float ny = py + dy1;
+        dx1 += ddx2;
+        dy1 += ddy2;
+        raster_a8_line(acc, w, h, px, py, nx, ny);
+        px = nx; py = ny;
+    }
+    raster_a8_line(acc, w, h, px, py, x2, y2);
+}
+
+static void raster_a8_cubic(float *acc, int32_t w, int32_t h,
+                            float x0, float y0, float x1, float y1,
+                            float x2, float y2, float x3, float y3) {
+    float ax = x0 - 2.0f * x1 + x2, ay = y0 - 2.0f * y1 + y2;
+    float bx = x1 - 2.0f * x2 + x3, by = y1 - 2.0f * y2 + y3;
+    float m2 = fmaxf(ax * ax + ay * ay, bx * bx + by * by);
+    /* Wang's formula for cubic flatness <= 0.125 px: n = ceil(sqrt(6 * sqrt(m2))). */
+    if (m2 <= 0.04f) {
+        raster_a8_line(acc, w, h, x0, y0, x3, y3);
+        return;
+    }
+    if (m2 <= 0.4444f) {
+        float mx = 0.125f * (x0 + 3.0f * (x1 + x2) + x3);
+        float my = 0.125f * (y0 + 3.0f * (y1 + y2) + y3);
+        raster_a8_line(acc, w, h, x0, y0, mx, my);
+        raster_a8_line(acc, w, h, mx, my, x3, y3);
+        return;
+    }
+    int n;
+    if (m2 <= 2.25f) n = 3;
+    else if (m2 <= 7.11f) n = 4;
+    else {
+        n = (int)ceilf(sqrtf(6.0f * sqrtf(m2)));
+        if (n < 5) n = 5;
+        if (n > 48) n = 48;
+    }
+    float dt = 1.0f / (float)n;
+    float px = x0, py = y0;
+    for (int i = 1; i < n; ++i) {
+        float t = dt * (float)i;
+        float mt = 1.0f - t;
+        float mt2 = mt * mt, t2 = t * t;
+        float nx = mt2 * mt * x0 + 3.0f * mt2 * t * x1 + 3.0f * mt * t2 * x2 + t2 * t * x3;
+        float ny = mt2 * mt * y0 + 3.0f * mt2 * t * y1 + 3.0f * mt * t2 * y2 + t2 * t * y3;
+        raster_a8_line(acc, w, h, px, py, nx, ny);
+        px = nx; py = ny;
+    }
+    raster_a8_line(acc, w, h, px, py, x3, y3);
+}
+
+static void raster_outline_direct_a8(const XF_SfntOutline *o, float scale,
+                                     float tx, float ty, int32_t w, int32_t h,
+                                     float *acc, uint8_t *a8) {
+    size_t cells = (size_t)(w + 1) * (size_t)h;
+    memset(acc, 0, cells * sizeof(float));
+
+    float sx = 0.0f, sy = 0.0f, cx = 0.0f, cy = 0.0f;
+    bool open = false;
+    for (size_t i = 0; i < o->count; ++i) {
+        const XF_OutlineOp *op = &o->ops[i];
+        switch ((XF_PathVerb)op->verb) {
+            case XF_PATH_MOVE:
+                if (open && (cx != sx || cy != sy)) {
+                    raster_a8_line(acc, w, h, cx, cy, sx, sy);
+                }
+                sx = cx = op->pts[0] * scale + tx;
+                sy = cy = -op->pts[1] * scale + ty;
+                open = true;
+                break;
+            case XF_PATH_LINE: {
+                float nx = op->pts[0] * scale + tx;
+                float ny = -op->pts[1] * scale + ty;
+                raster_a8_line(acc, w, h, cx, cy, nx, ny);
+                cx = nx; cy = ny;
+                break;
+            }
+            case XF_PATH_QUAD: {
+                float qx = op->pts[0] * scale + tx;
+                float qy = -op->pts[1] * scale + ty;
+                float nx = op->pts[2] * scale + tx;
+                float ny = -op->pts[3] * scale + ty;
+                raster_a8_quad(acc, w, h, cx, cy, qx, qy, nx, ny);
+                cx = nx; cy = ny;
+                break;
+            }
+            case XF_PATH_CUBIC: {
+                float c1x = op->pts[0] * scale + tx;
+                float c1y = -op->pts[1] * scale + ty;
+                float c2x = op->pts[2] * scale + tx;
+                float c2y = -op->pts[3] * scale + ty;
+                float nx  = op->pts[4] * scale + tx;
+                float ny  = -op->pts[5] * scale + ty;
+                raster_a8_cubic(acc, w, h, cx, cy, c1x, c1y, c2x, c2y, nx, ny);
+                cx = nx; cy = ny;
+                break;
+            }
+            case XF_PATH_CLOSE:
+                if (open && (cx != sx || cy != sy)) {
+                    raster_a8_line(acc, w, h, cx, cy, sx, sy);
+                }
+                cx = sx; cy = sy;
+                open = false;
+                break;
+        }
+    }
+    if (open && (cx != sx || cy != sy)) {
+        raster_a8_line(acc, w, h, cx, cy, sx, sy);
+    }
+
+    int32_t stride = w + 1;
+    for (int32_t y = 0; y < h; ++y) {
+        const float *src = acc + (size_t)y * (size_t)stride;
+        uint8_t *dst = a8 + (size_t)y * (size_t)w;
+        float winding = 0.0f;
+        for (int32_t x = 0; x < w; ++x) {
+            winding += src[x];
+            float v = fabsf(winding);
+            if (v >= 1.0f) {
+                dst[x] = 255u;
+            } else if (v <= 0.0f) {
+                dst[x] = 0u;
+            } else {
+                dst[x] = (uint8_t)(v * 255.0f + 0.5f);
+            }
+        }
+    }
+}
+
 XF_SfntStatus xf_sfnt_render_glyph(XF_SfntFace *face, uint32_t gid, int32_t size_26_6,
                                    int32_t embolden_x_26_6, int32_t subpixel_x_26_6,
                                    bool allow_color, XF_SfntBitmap *out) {
@@ -529,8 +774,13 @@ XF_SfntStatus xf_sfnt_render_glyph(XF_SfntFace *face, uint32_t gid, int32_t size
         if (cst != XF_SFNT_OK || matched) return cst;
     }
 
-    XF_SfntOutline outline = {0};
-    XF_SfntStatus st = xf_sfnt_load_outline(face, gid, &outline);
+    XF_OutlineOp stack_ops[128];
+    XF_SfntOutline outline = {
+        .ops = stack_ops,
+        .count = 0u,
+        .capacity = 128u | XF_OUTLINE_STACK_BIT
+    };
+    XF_SfntStatus st = xf_sfnt_load_outline_into(face, gid, &outline);
     if (st != XF_SFNT_OK) return st;
     if (outline.count == 0u || !outline.has_bounds) {
         xf_sfnt_free_outline(face, &outline);
@@ -569,16 +819,37 @@ XF_SfntStatus xf_sfnt_render_glyph(XF_SfntFace *face, uint32_t gid, int32_t size
         return XF_SFNT_ERR_LIMIT;
     }
 
+    uint8_t *a8 = xf_face_alloc(face, (size_t)w * (size_t)h);
+    if (!a8) {
+        xf_sfnt_free_outline(face, &outline);
+        return XF_SFNT_ERR_NOMEM;
+    }
+
+    /* Fast path: direct analytical A8 scanline rasterizer (zero heap scratch, zero ARGB32). */
+    if ((size_t)(w + 1) * (size_t)h <= (size_t)XF_DIRECT_A8_MAX_CELLS) {
+        float acc[XF_DIRECT_A8_MAX_CELLS];
+        raster_outline_direct_a8(&outline, scale, sub_x - (float)ix0, -(float)iy0, w, h, acc, a8);
+        xf_sfnt_free_outline(face, &outline);
+        *out = (XF_SfntBitmap){
+            .pixels = a8,
+            .width = (uint32_t)w,
+            .height = (uint32_t)h,
+            .stride = w,
+            .left = ix0,
+            .top = -iy0,
+            .is_bgra = false
+        };
+        return XF_SFNT_OK;
+    }
+
+    /* Large glyph fallback (> 4096 cells, e.g. > 64x64 px): Roman strip rasterizer. */
     void *pmem = NULL;
     RomanPath *rp = NULL;
     st = build_roman_path(face, &outline, scale, sub_x - (float)ix0, -(float)iy0, &pmem, &rp);
     xf_sfnt_free_outline(face, &outline);
-    if (st != XF_SFNT_OK) return st;
-
-    uint8_t *a8 = xf_face_alloc(face, (size_t)w * (size_t)h);
-    if (!a8) {
-        xf_face_free(face, pmem);
-        return XF_SFNT_ERR_NOMEM;
+    if (st != XF_SFNT_OK) {
+        xf_face_free(face, a8);
+        return st;
     }
 
     /* Render in cache-hot 256x8 ARGB32 stack strips and extract A8 coverage. */
