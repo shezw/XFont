@@ -83,7 +83,7 @@ pack=build/host/xfont-pack
 "$pack" "$fonts/NotoSans-Regular.ttf" 24 examples/labels.txt build/ui.xfp und '0123456789:.'
 clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -fstack-usage \
     -ffreestanding -fno-stack-protector -Wall -Wextra -Werror \
-    -c c/xfont.c -o build/m4.o
+    -Iinclude -c src/xfont.c -o build/m4.o
 (if command -v xcrun >/dev/null; then PATH="$(dirname "$(xcrun --find llvm-size)"):$PATH"; fi
 llvm-size -A build/m4.o
 llvm-nm -u build/m4.o)

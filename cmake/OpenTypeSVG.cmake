@@ -1,7 +1,7 @@
 # XFont | X F O N T | 2026-12-29
 # @link https://github.com/shezw/XFont | @author shezw | @email hello@shezw.com
 function(xfont_enable_otsvg target)
-  set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../c")
+  set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
   # No system Cairo, GLib or zlib headers in the host text engine. In
   # particular, the host can use its own private Cairo and PNG libraries.
   if(NOT TARGET xfont_svg)
@@ -15,6 +15,7 @@ function(xfont_enable_otsvg target)
     set_target_properties(xfont_svg PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
   endif()
   target_compile_definitions(${target} PRIVATE XF_OTSVG=1)
+  target_include_directories(${target} PRIVATE "${src}")
   target_sources(${target} PRIVATE "${src}/otsvg.c")
   target_link_libraries(${target} PRIVATE xfont_svg)
 endfunction()

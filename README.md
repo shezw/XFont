@@ -10,9 +10,9 @@ XFont 输出字形编号、UTF-8 原文范围、26.6 定点坐标和按需生成
 
 | CMake 目标 | 头文件 | 适用场景 | 依赖与特性 |
 |---|---|---|---|
-| `xfont` | [c/xfont.h](c/xfont.h) | 固定 UI 文案、数字仪表、时钟、MCU/Flash 设备 | 纯 freestanding C11，零堆分配、无外部依赖；Cortex-M4 `-Oz` 下 `.text` 1,228 B、单函数最大栈 64 B |
-| `xfont_hb` | [c/xfont_hb.h](c/xfont_hb.h) | 输入框、动态标题等单字体实时塑形 | HarfBuzz + FreeType；提供 `XF_HB`（复用已有 `FT_Face`）与 `XF_Live`（文件一站式入口） |
-| `xfont_browser` | [c/xfont_browser.h](c/xfont_browser.h) | 多语言混排、编辑器、竖排、可变字体、彩色字形 | `xfont_hb` + ICU 63+；可选 COLR v1、OpenType SVG、系统字体查找 |
+| `xfont` | [include/xfont.h](include/xfont.h) | 固定 UI 文案、数字仪表、时钟、MCU/Flash 设备 | 纯 freestanding C11，零堆分配、无外部依赖；Cortex-M4 `-Oz` 下 `.text` 1,228 B、单函数最大栈 64 B |
+| `xfont_hb` | [include/xfont_hb.h](include/xfont_hb.h) | 输入框、动态标题等单字体实时塑形 | HarfBuzz + FreeType；提供 `XF_HB`（复用已有 `FT_Face`）与 `XF_Live`（文件一站式入口） |
+| `xfont_browser` | [include/xfont_browser.h](include/xfont_browser.h) | 多语言混排、编辑器、竖排、可变字体、彩色字形 | `xfont_hb` + ICU 63+；可选 COLR v1、OpenType SVG、系统字体查找 |
 | `xfont-pack` | [tools/pack.c](tools/pack.c) | 构建期将已知文案与 ASCII 字符打包为 `.xfp` | 仅主机端构建使用，离线运行 HarfBuzz + FreeType 并去重 A8 遮罩 |
 
 ## 核心功能
@@ -41,7 +41,7 @@ XFont 输出字形编号、UTF-8 原文范围、26.6 定点坐标和按需生成
 ### 5. 字体来源、可变字体与系统字体
 - `XF_Face` 支持文件路径（`xf_face_path`）、只读内存借用（`xf_face_memory`）与自定义随机读流（`xf_face_stream`），可从同一份字体源挂载多个字号、TTC 成员索引和可变字体坐标（最多 32 轴）。
 - 通过 `XF_Limits` 分别限制源文件大小、展开后 SFNT 字节数与 FreeType 堆分配峰值，并可用 `xf_face_usage` 查询实时与峰值占用；内置 SFNT/TTC/WOFF/WOFF2 容器头预检。
-- 开启 `-DXFONT_SYSTEM=ON` 后提供显式本机字体查找（`xf_fonts_load_local` / [c/xfont_system.h](c/xfont_system.h)），Apple 平台使用 CoreText，其他平台使用 Fontconfig，严格按完整名或 PostScript 名匹配，不做隐式替代。
+- 开启 `-DXFONT_SYSTEM=ON` 后提供显式本机字体查找（`xf_fonts_load_local` / [include/xfont_system.h](include/xfont_system.h)），Apple 平台使用 CoreText，其他平台使用 Fontconfig，严格按完整名或 PostScript 名匹配，不做隐式替代。
 
 ### 6. 彩色字形
 - `xf_run_bitmap` 返回 `XF_A8`（灰度遮罩）或 `XF_BGRA`（预乘透明 BGRA），支持调色板选择与 `0xRRGGBB` 前景色。
@@ -53,7 +53,8 @@ XFont 输出字形编号、UTF-8 原文范围、26.6 定点坐标和按需生成
 
 ```text
 .
-├── c/                  # 全部 C11 源码与公开头文件（xfont / xfont_hb / xfont_browser / system / otsvg / colrv1）
+├── include/            # 公开 C11 头文件（xfont*.h）
+├── src/                # 全部 C11 实现源码与内部头文件（xfont / xfont_hb / xfont_browser / system / otsvg / colrv1）
 ├── cmake/              # 可选子模块配置（OpenTypeSVG.cmake、SystemFonts.cmake）
 ├── tools/              # 主机端 XFP1 打包工具（pack.c）
 ├── examples/           # 可运行 C11 示例（label / live / browser / specimen / vertical）
