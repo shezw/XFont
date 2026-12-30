@@ -13,7 +13,8 @@ XFont 输出字形编号、UTF-8 原文范围、26.6 定点坐标和按需生成
 | CMake 目标 | 头文件 | 适用场景 | 依赖与特性 |
 |---|---|---|---|
 | `xfont` | [include/xfont.h](include/xfont.h) | 固定 UI 文案、数字仪表、时钟、MCU/Flash 设备 | 纯 freestanding C11，零堆分配、无外部依赖；Cortex-M4 `-Oz` 下 `.text` 1,228 B、单函数最大栈 64 B |
-| `xfont_hb` | [include/xfont_hb.h](include/xfont_hb.h) | 输入框、动态标题等单字体实时塑形 | HarfBuzz + FreeType；提供 `XF_HB`（复用已有 `FT_Face`）与 `XF_Live`（文件一站式入口） |
+| `xfont_sfnt`（或 [XFont.cmake](XFont.cmake) `xfont_attach`） | [include/xfont_sfnt.h](include/xfont_sfnt.h) | 无需 FreeType/HarfBuzz 的纯 C11 SFNT/CFF/WOFF/WOFF2 解析、OpenType 塑形与字形光栅化 | 纯 C11 + [Roman](https://github.com/shezw/roman) 光栅器；支持 `XFONT_LITE`（MCU 裁剪 OpenType 表）与 `XFONT_NO_STDLIB_ALLOC`（宿主自定义分配器审计） |
+| `xfont_hb` | [include/xfont_hb.h](include/xfont_hb.h) | 基于外部 HarfBuzz/FreeType 的对照实时塑形 | HarfBuzz + FreeType（可选对照后端，默认关闭） |
 | `xfont_browser` | [include/xfont_browser.h](include/xfont_browser.h) | 多语言混排、编辑器、竖排、可变字体、彩色字形 | `xfont_hb` + ICU 63+；可选 COLR v1、OpenType SVG、系统字体查找 |
 | `xfont-pack` | [tools/pack.c](tools/pack.c) | 构建期将已知文案与 ASCII 字符打包为 `.xfp` | 仅主机端构建使用，离线运行 HarfBuzz + FreeType 并去重 A8 遮罩 |
 

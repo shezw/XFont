@@ -13,7 +13,8 @@ Link only the layer your target platform requires:
 | CMake Target | Public Header | Best For | Dependencies & Footprint |
 |---|---|---|---|
 | `xfont` | [include/xfont.h](include/xfont.h) | Fixed UI labels, numeric gauges, clocks, MCU/Flash devices | Freestanding C11, zero heap, zero external dependencies; Cortex-M4 `-Oz`: 1,228 B `.text`, 64 B max function stack |
-| `xfont_hb` | [include/xfont_hb.h](include/xfont_hb.h) | Input fields, dynamic titles, single-face live shaping | HarfBuzz + FreeType; provides `XF_HB` (existing `FT_Face`) and `XF_Live` (owning file helper) |
+| `xfont_sfnt` (or [XFont.cmake](XFont.cmake) `xfont_attach`) | [include/xfont_sfnt.h](include/xfont_sfnt.h) | Pure-C11 SFNT/CFF/WOFF/WOFF2 streaming, OpenType `GDEF`/`GSUB`/`GPOS` shaping, and glyph rasterization with zero FreeType/HarfBuzz | Pure C11 + [Roman](https://github.com/shezw/roman) rasterizer; supports `XFONT_LITE` (MCU nominal pruning) and `XFONT_NO_STDLIB_ALLOC` (custom host allocator audit) |
+| `xfont_hb` | [include/xfont_hb.h](include/xfont_hb.h) | Optional reference live shaping via external HarfBuzz/FreeType | HarfBuzz + FreeType (opt-in reference backend, disabled by default) |
 | `xfont_browser` | [include/xfont_browser.h](include/xfont_browser.h) | Multi-script fallback, editors, vertical text, variable fonts, color glyphs | `xfont_hb` + ICU 63+; optional COLR v1, OpenType SVG, and system font lookup |
 | `xfont-pack` | [tools/pack.c](tools/pack.c) | Build-time packing of known strings and ASCII cells into `.xfp` | Host-only tool running HarfBuzz + FreeType offline with deduplicated A8 masks |
 
